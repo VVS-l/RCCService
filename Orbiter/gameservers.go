@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -364,6 +365,11 @@ func (o *orbiter) newStudioServer(id int) (*gameserver, error) {
 	}
 
 	if runtime.GOOS != "windows" {
+		// wine cannot open a relative path, so it is given the absolute one
+		if abs, err := filepath.Abs(argv[0]); err == nil {
+			argv[0] = abs
+		}
+
 		argv = append([]string{"wine"}, argv...)
 	}
 

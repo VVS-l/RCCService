@@ -280,7 +280,7 @@ func TestParsePidOutput(t *testing.T) {
 func TestRCCArgv(t *testing.T) {
 	argv := rccArgv(exePathParent, 64989)
 
-	if joined := strings.Join(argv, " "); !strings.Contains(joined, exePathParent) || !strings.Contains(joined, "-Console 64989") {
+	if joined := strings.Join(argv, " "); !strings.Contains(joined, "RCCService.exe") || !strings.Contains(joined, "-Console 64989") {
 		t.Errorf("argv = %v, want the RCC exe with -Console 64989", argv)
 	}
 
@@ -288,8 +288,14 @@ func TestRCCArgv(t *testing.T) {
 		if len(argv) != 3 || argv[0] != exePathParent {
 			t.Errorf("on Windows argv should start with the exe directly: %v", argv)
 		}
-	} else if len(argv) != 4 || argv[0] != "wine" || argv[1] != exePathParent {
-		t.Errorf("off Windows argv should be prefixed with wine: %v", argv)
+
+		return
+	}
+
+	// wine cannot open relative paths, so the exe is made absolute
+	abs, _ := filepath.Abs(exePathParent)
+	if len(argv) != 4 || argv[0] != "wine" || argv[1] != abs {
+		t.Errorf("off Windows argv should be wine and the absolute exe path: %v", argv)
 	}
 }
 
