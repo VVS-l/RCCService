@@ -102,7 +102,20 @@ func (o *orbiter) composeHostScript(id int) (string, error) {
 		return "", err
 	}
 
-	script := hostScriptFor(o.cfg, string(serve), id)
+	cfg := o.cfg
+
+	// load the place from a local copy rather than over http, unless RCC_MAP_LOCATION already overrides the map
+	if !cfg.MapOverride {
+		local, err := o.downloadPlace(id)
+		if err != nil {
+			Log(c.InYellow(fmt.Sprintf("[compose] %d - could not copy the place locally, loading it over http instead: %s", id, err.Error())))
+		} else {
+			cfg.MapOverride = true
+			cfg.MapLocation = local
+		}
+	}
+
+	script := hostScriptFor(cfg, string(serve), id)
 
 	Log(c.InBlue(fmt.Sprintf("[compose] %d - host script ready (%d chars)", id, len(script))))
 
