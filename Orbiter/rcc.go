@@ -353,6 +353,11 @@ func rccArgv(exe string, port int) []string {
 	argv := []string{exe, "-Console", strconv.Itoa(port)}
 
 	if runtime.GOOS != "windows" {
+		// wine cannot open a relative path like ./RCCService/RCCService.exe, so it is given the absolute one
+		if abs, err := filepath.Abs(exe); err == nil {
+			argv[0] = abs
+		}
+
 		argv = append([]string{"wine"}, argv...)
 	}
 
