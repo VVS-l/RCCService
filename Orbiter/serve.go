@@ -27,7 +27,7 @@ var (
 
 // hostpingURL is where RCC scripts send a hosted place's statuses
 func hostpingURL(id int) string {
-	return fmt.Sprintf("http://127.0.0.1:%d/hostping/%d", loopbackPort, id)
+	return fmt.Sprintf("http://%s:%d/hostping/%d", loopbackHost, loopbackPort, id)
 }
 
 // hostScriptFor fills the host script's placeholders from the config and a serve loadscript

@@ -44,6 +44,7 @@ type (
 		renewSeconds int
 		renew bool
 		spawnMode string
+		hostExe string // optional RCCService.exe for host jobs; empty means use the default
 		client *http.Client
 		mu sync.Mutex
 		jobs map[string]*job
@@ -133,9 +134,14 @@ func checkSystemDLLs(dlls []string, root string) error {
 
 // findRCCExe resolves where RCCService.exe actually is, preferring the working directory and falling back to its parent. A missing executable would otherwise surface as spawn loops and a bare exit status, so findRCCExe refuses it up front.
 func findRCCExe() (string, error) {
+	return resolveRCCExe(exePathHere, exePathParent)
+}
+
+// resolveRCCExe resolves the first existing RCCService.exe among candidates, checking its sibling DLLs up front for the same reasons findRCCExe does.
+func resolveRCCExe(candidates ...string) (string, error) {
 	var err error
 
-	for _, path := range []string{exePathHere, exePathParent} {
+	for _, path := range candidates {
 		if _, err = os.Stat(path); err != nil {
 			continue
 		}
@@ -162,7 +168,7 @@ func findRCCExe() (string, error) {
 		return path, nil
 	}
 
-	return "", fmt.Errorf("RCCService executable not found at %s or %s: %w", exePathHere, exePathParent, err)
+	return "", fmt.Errorf("RCCService executable not found at %s: %w", strings.Join(candidates, " or "), err)
 }
 
 // stopRenewing ends a job's lease renewal. Crash cleanup, closing and failed submits can race to do this, and closing the channel twice would panic
@@ -187,6 +193,7 @@ func newPool(cfg config, reserved ...int) *pool {
 		renewSeconds: cfg.HostExpiration,
 		renew: cfg.HostExpiration > 0,
 		spawnMode: cfg.RCCSpawn,
+		hostExe: cfg.HostExe,
 		client: &http.Client{
 			Timeout: rccStartTimeout,
 		},
@@ -668,9 +675,18 @@ func (p *pool) run(i *rccInstance) {
 	}
 }
 
+// exeFor resolves the RCCService.exe for a job kind. Host jobs use the configured host exe when set, so gameservers can run a version-matched build, while render jobs always use the default exe.
+func (p *pool) exeFor(kind string) (string, error) {
+	if kind == "host" && p.hostExe != "" {
+		return resolveRCCExe(p.hostExe)
+	}
+
+	return findRCCExe()
+}
+
 // spawn adds an instance to the pool and starts its process on a newly allocated port
 func (p *pool) spawn(kind string) (*rccInstance, error) {
-	exe, err := findRCCExe()
+	exe, err := p.exeFor(kind)
 	if err != nil {
 		return nil, err
 	}
