@@ -149,6 +149,67 @@ RunService.Heartbeat:connect(function()
 	if #chatBuffer > 0 and os.time() - lastChatFlush >= 5 then flushChat() end
 end)
 
+-- chat filter: the engine passes each message on to the other players unfiltered, so the host also asks the Site to filter it (blocking, as game:HttpPost is the only call that works here) and sends the filtered text to the clients through JARFilteredChat, which the chat and bubble chat show instead of the raw message. If the Site cannot be reached, the message is hidden rather than shown unfiltered
+local filteredChat = Instance.new("RemoteEvent")
+filteredChat.Name = "JARFilteredChat"
+local chatEventParent = nil
+pcall(function() chatEventParent = game:GetService("RobloxReplicatedStorage") end)
+if not chatEventParent then chatEventParent = game:GetService("ReplicatedStorage") end
+filteredChat.Parent = chatEventParent
+
+local function hideAll(message)
+	return (string.gsub(message, "%S", "#"))
+end
+
+local function filterChat(player, message)
+	local ok, filtered = pcall(function()
+		local body = HttpService:JSONEncode({ text = message, userId = player.userId })
+		local response = HttpService:JSONDecode(game:HttpPost(url .. "/moderation/filtertext", body, true, "application/json"))
+		return response.data.white
+	end)
+	if ok and type(filtered) == "string" then return filtered end
+	print("[Orbiter][RCC]: chat filter failed: " .. tostring(filtered))
+	return hideAll(message)
+end
+
+-- chatType is "All", "Team", or "Whisper"
+local function passOnChat(chatType, player, message, target)
+	if type(message) ~= "string" or message == "" then return end
+	local filtered = filterChat(player, message)
+	if chatType == "Whisper" and target then
+		pcall(function() filteredChat:FireClient(player, player, filtered, chatType, target) end)
+		if target ~= player then pcall(function() filteredChat:FireClient(target, player, filtered, chatType, target) end) end
+	elseif chatType == "Team" then
+		for _, other in ipairs(Players:GetPlayers()) do
+			if not other.Neutral and other.TeamColor == player.TeamColor then
+				pcall(function() filteredChat:FireClient(other, player, filtered, chatType) end)
+			end
+		end
+	else
+		pcall(function() filteredChat:FireAllClients(player, filtered, "All") end)
+	end
+end
+
+-- Players.PlayerChatted tells team chat apart; if this build lacks it on the server, each player's Chatted is used instead, which only knows whispers
+local chatTypeNames = { [0] = "All", [1] = "Team", [2] = "Whisper" }
+local hasPlayerChatted = pcall(function()
+	Players.PlayerChatted:connect(function(chatType, player, message, target)
+		local value = chatType
+		if type(chatType) ~= "number" then pcall(function() value = chatType.Value end) end
+		local name = chatTypeNames[value] or "All"
+		passOnChat(name, player, message, target)
+	end)
+end)
+if not hasPlayerChatted then
+	local function filterChatOf(player)
+		player.Chatted:connect(function(message, recipient)
+			passOnChat(recipient and "Whisper" or "All", player, message, recipient)
+		end)
+	end
+	Players.PlayerAdded:connect(filterChatOf)
+	for _, player in ipairs(Players:GetPlayers()) do filterChatOf(player) end
+end
+
 ScriptContext:SetTimeout(10)
 ScriptContext.ScriptsDisabled = false
 
