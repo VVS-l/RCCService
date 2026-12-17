@@ -110,6 +110,45 @@ RunService.Heartbeat:connect(function()
 	end
 end)
 
+-- chat log: what players say is kept and sent to the Orbiter in batches every few seconds, since each post holds up the game until it returns
+local HttpService = game:GetService("HttpService")
+local chatJobId = ""
+pcall(function() chatJobId = game.JobId end)
+local chatBuffer = {}
+local lastChatFlush = os.time()
+
+local function flushChat()
+	if #chatBuffer == 0 then return end
+	local batch = chatBuffer
+	chatBuffer = {}
+	lastChatFlush = os.time()
+	local encoded, body = pcall(function() return HttpService:JSONEncode({ jobId = chatJobId, messages = batch }) end)
+	if not encoded then
+		print("[Orbiter][RCC]: failed to encode chat: " .. tostring(body))
+		return
+	end
+	pcall(function() game:HttpPost("_CHATLOG_URL", body, true, "text/json") end)
+end
+
+local function logChatOf(player)
+	player.Chatted:connect(function(message, recipient)
+		local line = { user = player.userId, text = message, time = os.time() }
+		if recipient then line.to = recipient.userId end
+		chatBuffer[#chatBuffer + 1] = line
+		if #chatBuffer >= 100 then flushChat() end
+	end)
+end
+
+Players.PlayerAdded:connect(logChatOf)
+for _, player in ipairs(Players:GetPlayers()) do logChatOf(player) end
+
+-- a leaving player's last words go out straight away, in case they were the last one and the server closes
+Players.PlayerRemoving:connect(function() flushChat() end)
+
+RunService.Heartbeat:connect(function()
+	if #chatBuffer > 0 and os.time() - lastChatFlush >= 5 then flushChat() end
+end)
+
 ScriptContext:SetTimeout(10)
 ScriptContext.ScriptsDisabled = false
 

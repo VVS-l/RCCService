@@ -31,6 +31,10 @@ type orbiter struct {
 	// serve scripts for Studio, keyed by place id, handed out with a token
 	serveMu sync.RWMutex
 	serves map[int]serveScript
+
+	// chat batches from gameservers waiting to go to the Site, set up by the first batch (see chatlog.go)
+	chatOnce sync.Once
+	chatQueue chan chatForward
 }
 
 const (
@@ -109,6 +113,7 @@ func (o *orbiter) loopbackMux() http.Handler {
 	mux.HandleFunc("POST /ping/{id}", o.renderPingRoute)
 	mux.HandleFunc("POST /hostping/{id}", o.hostPingRoute)
 	mux.HandleFunc("POST /abusereport/{id}", o.abuseReportRoute)
+	mux.HandleFunc("POST /chatlog/{id}", o.chatLogRoute)
 	mux.HandleFunc("GET /serve/{id}", o.serveRoute)
 
 	return mux

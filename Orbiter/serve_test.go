@@ -19,6 +19,8 @@ var hostPlaceholders = []string{
 	"_SERVER_PORT",
 	"_PRESENCE_PING",
 	"_HOSTPING_URL",
+	"_ABUSE_REPORT_URL",
+	"_CHATLOG_URL",
 }
 
 func TestComposeHostScriptFailsWhenTheSiteDoes(t *testing.T) {
