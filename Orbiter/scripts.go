@@ -174,43 +174,37 @@ local function filterChat(player, message)
 	return hideAll(message)
 end
 
+local function fireChat(fire)
+	local ok, err = pcall(fire)
+	if not ok then print("[Orbiter][RCC]: sending filtered chat failed: " .. tostring(err)) end
+end
+
 -- chatType is "All", "Team", or "Whisper"
 local function passOnChat(chatType, player, message, target)
 	if type(message) ~= "string" or message == "" then return end
 	local filtered = filterChat(player, message)
 	if chatType == "Whisper" and target then
-		pcall(function() filteredChat:FireClient(player, player, filtered, chatType, target) end)
-		if target ~= player then pcall(function() filteredChat:FireClient(target, player, filtered, chatType, target) end) end
+		fireChat(function() filteredChat:FireClient(player, player, filtered, chatType, target) end)
+		if target ~= player then fireChat(function() filteredChat:FireClient(target, player, filtered, chatType, target) end) end
 	elseif chatType == "Team" then
 		for _, other in ipairs(Players:GetPlayers()) do
 			if not other.Neutral and other.TeamColor == player.TeamColor then
-				pcall(function() filteredChat:FireClient(other, player, filtered, chatType) end)
+				fireChat(function() filteredChat:FireClient(other, player, filtered, chatType) end)
 			end
 		end
 	else
-		pcall(function() filteredChat:FireAllClients(player, filtered, "All") end)
+		fireChat(function() filteredChat:FireAllClients(player, filtered, "All") end)
 	end
 end
 
--- Players.PlayerChatted tells team chat apart; if this build lacks it on the server, each player's Chatted is used instead, which only knows whispers
-local chatTypeNames = { [0] = "All", [1] = "Team", [2] = "Whisper" }
-local hasPlayerChatted = pcall(function()
-	Players.PlayerChatted:connect(function(chatType, player, message, target)
-		local value = chatType
-		if type(chatType) ~= "number" then pcall(function() value = chatType.Value end) end
-		local name = chatTypeNames[value] or "All"
-		passOnChat(name, player, message, target)
+-- each player's Chatted fires on the server (the chat log relies on it), while Players.PlayerChatted seems not to (chat never reached clients when it was relied on). Chatted only tells whispers apart, so team chat goes to everyone for now
+local function filterChatOf(player)
+	player.Chatted:connect(function(message, recipient)
+		passOnChat(recipient and "Whisper" or "All", player, message, recipient)
 	end)
-end)
-if not hasPlayerChatted then
-	local function filterChatOf(player)
-		player.Chatted:connect(function(message, recipient)
-			passOnChat(recipient and "Whisper" or "All", player, message, recipient)
-		end)
-	end
-	Players.PlayerAdded:connect(filterChatOf)
-	for _, player in ipairs(Players:GetPlayers()) do filterChatOf(player) end
 end
+Players.PlayerAdded:connect(filterChatOf)
+for _, player in ipairs(Players:GetPlayers()) do filterChatOf(player) end
 
 ScriptContext:SetTimeout(10)
 ScriptContext.ScriptsDisabled = false
