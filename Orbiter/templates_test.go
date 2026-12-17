@@ -36,6 +36,7 @@ func TestTemplatePlaceholders(t *testing.T) {
 		"rccHostScript": {
 			rccHostScript,
 			[]string{
+				"_ABUSE_REPORT_URL",
 				"_BASE_URL",
 				"_HOSTPING_URL",
 				"_MAP_LOCATION",
