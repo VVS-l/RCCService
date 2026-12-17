@@ -49,7 +49,7 @@ local url = "http://_BASE_URL"
 pcall(function() game:SetPlaceID(_PLACE_ID, false) end)
 pcall(function() game:GetService("ChangeHistoryService"):SetEnabled(false) end)
 
-pcall(function() Players:SetAbuseReportUrl(url .. "/AbuseReport/InGameChatHandler.ashx") end)
+pcall(function() Players:SetAbuseReportUrl("_ABUSE_REPORT_URL") end)
 pcall(function() ScriptInformationProvider = game:GetService("ScriptInformationProvider"); ScriptInformationProvider:SetAssetUrl(url .. "/asset/") end)
 pcall(function() ContentProvider:SetBaseUrl(url) end)
 pcall(function() game:GetService("BadgeService"):SetPlaceId(_PLACE_ID) end)

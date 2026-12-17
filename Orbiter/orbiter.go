@@ -108,6 +108,7 @@ func (o *orbiter) loopbackMux() http.Handler {
 
 	mux.HandleFunc("POST /ping/{id}", o.renderPingRoute)
 	mux.HandleFunc("POST /hostping/{id}", o.hostPingRoute)
+	mux.HandleFunc("POST /abusereport/{id}", o.abuseReportRoute)
 	mux.HandleFunc("GET /serve/{id}", o.serveRoute)
 
 	return mux
