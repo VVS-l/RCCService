@@ -50,6 +50,8 @@ pcall(function() game:SetPlaceID(_PLACE_ID, false) end)
 pcall(function() game:GetService("ChangeHistoryService"):SetEnabled(false) end)
 
 pcall(function() Players:SetAbuseReportUrl("_ABUSE_REPORT_URL") end)
+-- the engine's own chat filter, which filters each message before it is passed on to other players, so even a modded client never receives the raw text
+pcall(function() Players:SetChatFilterUrl(url .. "/moderation/filtertext") end)
 pcall(function() ScriptInformationProvider = game:GetService("ScriptInformationProvider"); ScriptInformationProvider:SetAssetUrl(url .. "/asset/") end)
 pcall(function() ContentProvider:SetBaseUrl(url) end)
 pcall(function() game:GetService("BadgeService"):SetPlaceId(_PLACE_ID) end)
