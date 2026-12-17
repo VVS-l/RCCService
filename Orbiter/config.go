@@ -22,6 +22,8 @@ type config struct {
 	MapLocation string // RCC_MAP_LOCATION, used verbatim when MapOverride is set ("none" skips the map)
 	MapOverride bool
 	RCCSpawn string // modeDirect or modeDetached
+	HostExe string // RCC_HOST_EXE: optional RCCService.exe for host (gameserver) jobs; render jobs use the default exe
+	LoopbackHost string // RCC_LOOPBACK_HOST: host for the Orbiter's loopback callbacks in host scripts (default 127.0.0.1); set to a client-trusted name that resolves to loopback for engines that trust-check URLs
 }
 
 const (
@@ -142,6 +144,13 @@ func loadConfig(lookup func(string) (string, bool)) (config, error) {
 	}
 
 	cfg.MapLocation, cfg.MapOverride = lookup("RCC_MAP_LOCATION")
+
+	cfg.HostExe = get("RCC_HOST_EXE")
+
+	cfg.LoopbackHost = get("RCC_LOOPBACK_HOST")
+	if cfg.LoopbackHost == "" {
+		cfg.LoopbackHost = "127.0.0.1"
+	}
 
 	if err != nil {
 		return cfg, err

@@ -54,6 +54,9 @@ const (
 )
 
 var (
+	// loopbackHost is the host used in the Orbiter's loopback callback URLs handed to RCC/Studio host scripts. It defaults to the loopback address, but can be set (RCC_LOOPBACK_HOST) to a client-trusted name that resolves to loopback, for engines that trust-check URLs. Set once at startup.
+	loopbackHost = "127.0.0.1"
+
 	renderIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,` + strconv.Itoa(maxRenderIDLength) + `}$`)
 
 	// knownHostStatuses are the statuses hosted gameservers push to the loopback hostping route
@@ -80,6 +83,10 @@ func keyMatches(r *http.Request, key string) bool {
 }
 
 func newOrbiter(cfg config, version string) *orbiter {
+	if cfg.LoopbackHost != "" {
+		loopbackHost = cfg.LoopbackHost
+	}
+
 	return &orbiter{
 		cfg: cfg,
 		version: version,
