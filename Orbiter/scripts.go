@@ -551,7 +551,7 @@ local sealStockGuis = {
 	Backpack = true, Dialog = true, Healthbar = true, Keyboard = true, NotificationDetails = true,
 	Notifications = true, RecenterCountdown = true, SettingsMenu = true,
 }
-local sealProtected = { JARList = true, JARAction = true, JARFilteredChat = true, JARAdmin = true, JARYearPackages = true }
+local sealProtected = { JARList = true, JARAction = true, JARFilteredChat = true, JARAdmin = true }
 local sealGenuine = setmetatable({}, { __mode = "k" })
 local function protectIn(container)
 	if not container then return end
@@ -1583,18 +1583,21 @@ end)
 ScriptContext:SetTimeout(10)
 ScriptContext.ScriptsDisabled = false
 
--- CoreGUI years: each year's own in-game interface, as ModuleScripts the client's CoreScripts run in place of the 2016 one (the client's Modules/JARYearGui). They come from the Site, so a new year needs no client build, and the server compiles them, because the 0.271 client has no Lua compiler. RobloxReplicatedStorage keeps them out of game scripts' reach. Without them the client recolours its 2016 interface instead
+-- CoreGUI years: each year's own in-game interface. The JARYearRunner LocalScript, with each year's ModuleScripts inside it, goes into StarterPlayerScripts and draws the year the player picked, using what the client's JARYearGui CoreScript shares with it. They come from the Site, so a new year needs no client build, and the server compiles them, because the 0.271 client has no Lua compiler. They run as game scripts, as the client decodes server-compiled modules wrong when a CoreScript requires them. Without them the client recolours its 2016 interface instead
 do
 	local ok, err = pcall(function()
-		local holder = game:GetService("RobloxReplicatedStorage")
 		-- the Orbiter saves them into RCC's content folder before the server starts, as this RCC does not load models over http here
 		local objs = game:GetObjects("rbxasset://jaryears.rbxmx")
 		if not objs or not objs[1] then error("no objects in rbxasset://jaryears.rbxmx") end
-		local packages = objs[1]
-		packages.Name = "JARYearPackages"
-		packages.Parent = holder
+		local runner = objs[1]
+		if not runner:IsA("LocalScript") then error("expected the JARYearRunner LocalScript, got a " .. runner.ClassName) end
+		local sp = game:GetService("StarterPlayer")
+		local sps = sp:FindFirstChild("StarterPlayerScripts")
+		if not sps then sps = Instance.new("StarterPlayerScripts"); sps.Parent = sp end
+		runner.Name = "JARYearRunner"
+		runner.Parent = sps
 		local names = {}
-		for _, child in ipairs(packages:GetChildren()) do table.insert(names, child.Name) end
+		for _, child in ipairs(runner:GetChildren()) do table.insert(names, child.Name) end
 		print("[JAR] CoreGUI year packages loaded: " .. table.concat(names, ", "))
 	end)
 	if not ok then print("[JAR] CoreGUI year packages failed to load: " .. tostring(err)) end
