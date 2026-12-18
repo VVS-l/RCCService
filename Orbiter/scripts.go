@@ -616,6 +616,10 @@ RunService.Heartbeat:connect(function()
 	if #chatBuffer > 0 and os.time() - lastChatFlush >= 5 then flushChat() end
 end)
 
+-- shared by the chat filter and the admin panel: muted players, and the admin chat command handler, which is set further down. jarStaff and jarAdminExempt are declared by Seal above; the admin panel fills them
+local jarMuted = {}
+local adminChatCommand = nil
+
 -- chat filter: the engine passes each message on to the other players unfiltered, so the host also asks the Site to filter it (blocking, as game:HttpPost is the only call that works here) and sends the filtered text to the clients through JARFilteredChat, which the chat and bubble chat show instead of the raw message. If the Site cannot be reached, the message is hidden rather than shown unfiltered
 local filteredChat = Instance.new("RemoteEvent")
 filteredChat.Name = "JARFilteredChat"
@@ -647,6 +651,9 @@ end
 -- chatType is "All", "Team", or "Whisper"
 local function passOnChat(chatType, player, message, target)
 	if type(message) ~= "string" or message == "" then return end
+	-- muted players are heard by nobody, and staff commands are run rather than shown
+	if jarMuted[player.userId] then return end
+	if adminChatCommand and adminChatCommand(player, message) then return end
 	-- Seal: each message waits on the Site's filter, which holds up the whole server, so a player gets 6 messages every 10 seconds and longer ones are cut to the 2016 chat box's 200 characters
 	if not sealExempt(player) and not guardRateLimit(player, "chat", 6, 10) then
 		local count = buckets["chat" .. tostring(player.userId)].count
@@ -678,6 +685,387 @@ local function filterChatOf(player)
 end
 Players.PlayerAdded:connect(filterChatOf)
 for _, player in ipairs(Players:GetPlayers()) do filterChatOf(player) end
+
+-- in-game admin panel: staff open it with F2 or by saying ";admin", and can also type commands in chat (";kick name reason"). The panel and chat only ask; every command goes to the Site's /game/admin/command, which checks the staff member's role and each target's rank, records moderation and the audit log, and answers with the players it may be applied to. Only then does the host act, so an exploiter calling JARAdmin gets nothing the Site would not allow. The acting player always comes from the Player that invoked the remote
+-- jarStaff and jarAdminExempt are declared by Seal, and jarMuted and adminChatCommand just before the chat filter
+local adminHolder = nil
+pcall(function() adminHolder = game:GetService("RobloxReplicatedStorage") end)
+if not adminHolder then adminHolder = game:GetService("ReplicatedStorage") end
+
+local adminRemote = Instance.new("RemoteFunction")
+adminRemote.Name = "JARAdmin"
+adminRemote.Parent = adminHolder
+local adminNotice = Instance.new("RemoteEvent")
+adminNotice.Name = "JARAdminNotice"
+adminNotice.Parent = adminHolder
+
+local adminFrozen = {}
+local adminGod = {}
+local adminLocked = false
+local adminLastLoad = {}
+
+local adminKey = "_GAMESERVER_KEY"
+
+local function adminPost(path, payload)
+	if adminKey == "" then return nil end
+	payload.key = adminKey
+	local ok, result = pcall(function()
+		return HttpService:JSONDecode(game:HttpPost(url .. path, HttpService:JSONEncode(payload), true, "application/json"))
+	end)
+	if ok and type(result) == "table" then return result end
+	print("[Orbiter][RCC]: admin request " .. path .. " failed: " .. tostring(result))
+	return nil
+end
+
+-- asks the Site which commands a player's role allows; most players get none and so no panel
+local function adminLoadStaff(player)
+	adminLastLoad[player.userId] = os.time()
+	local result = adminPost("/game/admin/staff", { player = player.userId })
+	if not result or type(result.commands) ~= "table" or #result.commands == 0 then
+		jarStaff[player.userId] = nil
+		return
+	end
+	local commands = {}
+	local perms = {}
+	for _, command in ipairs(result.commands) do
+		if type(command) == "table" and type(command.name) == "string" then
+			commands[command.name] = command
+			if type(command.permission) == "string" then perms[command.permission] = true end
+		end
+	end
+	jarStaff[player.userId] = {
+		level = tonumber(result.level) or 1,
+		role = tostring(result.role or "Staff"),
+		perms = perms,
+		commands = commands,
+		list = result.commands,
+	}
+end
+
+local function adminCharacterParts(player)
+	local character = player.Character
+	if not character then return nil end
+	local humanoid = character:FindFirstChild("Humanoid")
+	local root = character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Torso")
+	return character, humanoid, root
+end
+
+local function adminNotify(player, kind, text, from)
+	pcall(function() adminNotice:FireClient(player, kind, text, from or "") end)
+end
+
+local function adminSetVisible(character, visible)
+	local function walk(object)
+		for _, child in ipairs(object:GetChildren()) do
+			if child:IsA("BasePart") and child.Name ~= "HumanoidRootPart" then
+				child.Transparency = visible and 0 or 1
+			elseif child:IsA("Decal") then
+				child.Transparency = visible and 0 or 1
+			end
+			walk(child)
+		end
+	end
+	walk(character)
+end
+
+-- which players a staff member means: "me", "all", "others", or names (or the start of names), comma separated; or a list of userIds from the panel
+local function adminResolveTargets(actor, spec)
+	local found = {}
+	local seen = {}
+	local function add(player)
+		if player and not seen[player] then
+			seen[player] = true
+			table.insert(found, player)
+		end
+	end
+	if type(spec) == "table" then
+		for i, id in ipairs(spec) do
+			if i > 100 then break end
+			if type(id) == "number" then add(Players:GetPlayerByUserId(id)) end
+		end
+		return found
+	end
+	if type(spec) ~= "string" then return found end
+	for word in string.gmatch(string.lower(spec), "[^,%s]+") do
+		if word == "me" then
+			add(actor)
+		elseif word == "all" then
+			for _, player in ipairs(Players:GetPlayers()) do add(player) end
+		elseif word == "others" then
+			for _, player in ipairs(Players:GetPlayers()) do
+				if player ~= actor then add(player) end
+			end
+		else
+			local exact = nil
+			local partial = nil
+			for _, player in ipairs(Players:GetPlayers()) do
+				local name = string.lower(player.Name)
+				if name == word then exact = player end
+				if not partial and string.sub(name, 1, #word) == word then partial = player end
+			end
+			add(exact or partial)
+		end
+	end
+	return found
+end
+
+-- carries out a command the Site allowed, on the players it named
+local function adminApply(actor, name, players, params, message)
+	local reason = type(params.reason) == "string" and params.reason or ""
+	if name == "announce" then
+		local text = type(params.text) == "string" and params.text or ""
+		for _, player in ipairs(Players:GetPlayers()) do adminNotify(player, "announce", text, actor.Name) end
+		return
+	end
+	if name == "lock" then adminLocked = true return end
+	if name == "unlock" then adminLocked = false return end
+	if name == "shutdown" then
+		local text = "This server was closed by staff" .. (reason ~= "" and (": " .. reason) or "")
+		for _, player in ipairs(Players:GetPlayers()) do pcall(function() player:Kick(text) end) end
+		pcall(function() game:HttpPost("_HOSTPING_URL", "Unoccupied", true, "text/json") end)
+		return
+	end
+
+	local _, _, actorRoot = adminCharacterParts(actor)
+	for index, player in ipairs(players) do
+		local character, humanoid, root = adminCharacterParts(player)
+		local id = player.userId
+		if name == "kick" then
+			pcall(function() player:Kick("You were removed by staff: " .. reason) end)
+		elseif name == "ban" then
+			pcall(function() player:Kick(reason) end)
+		elseif name == "warn" then
+			adminNotify(player, "warn", reason, actor.Name)
+		elseif name == "mute" then
+			jarMuted[id] = true
+			adminNotify(player, "notice", "You have been muted by staff.")
+		elseif name == "unmute" then
+			jarMuted[id] = nil
+			adminNotify(player, "notice", "You can chat again.")
+		elseif name == "freeze" then
+			adminFrozen[id] = true
+			if root then root.Anchored = true end
+			if character and character:FindFirstChild("Torso") then character.Torso.Anchored = true end
+		elseif name == "thaw" then
+			adminFrozen[id] = nil
+			if root then root.Anchored = false end
+			if character and character:FindFirstChild("Torso") then character.Torso.Anchored = false end
+		elseif name == "goto" then
+			if root and actorRoot then
+				jarAdminExempt[actor.userId] = math.max(jarAdminExempt[actor.userId] or 0, os.time() + 5)
+				actorRoot.CFrame = root.CFrame * CFrame.new(0, 0, 4)
+			end
+			break
+		elseif name == "bring" then
+			if root and actorRoot and player ~= actor then
+				jarAdminExempt[id] = math.max(jarAdminExempt[id] or 0, os.time() + 5)
+				root.CFrame = actorRoot.CFrame * CFrame.new((index % 5 - 2) * 3, 0, -4 - math.floor(index / 5) * 3)
+			end
+		elseif name == "kill" then
+			adminGod[id] = nil
+			if humanoid then humanoid.MaxHealth = 100 humanoid.Health = 0 end
+			if character then pcall(function() character:BreakJoints() end) end
+		elseif name == "respawn" then
+			pcall(function() player:LoadCharacter() end)
+		elseif name == "heal" then
+			if humanoid then humanoid.Health = humanoid.MaxHealth end
+		elseif name == "god" then
+			adminGod[id] = true
+			if humanoid then humanoid.MaxHealth = math.huge humanoid.Health = math.huge end
+		elseif name == "ungod" then
+			adminGod[id] = nil
+			if humanoid then humanoid.MaxHealth = 100 humanoid.Health = 100 end
+		elseif name == "ff" then
+			if character then
+				local field = Instance.new("ForceField")
+				field.Name = "JARAdminForceField"
+				field.Parent = character
+			end
+		elseif name == "unff" then
+			if character then
+				for _, child in ipairs(character:GetChildren()) do
+					if child:IsA("ForceField") then child:Destroy() end
+				end
+			end
+		elseif name == "speed" then
+			if humanoid and type(params.number) == "number" then
+				humanoid.WalkSpeed = params.number
+				jarAdminExempt[id] = math.huge
+			end
+		elseif name == "jump" then
+			if humanoid and type(params.number) == "number" then
+				pcall(function() humanoid.JumpPower = params.number end)
+				jarAdminExempt[id] = math.huge
+			end
+		elseif name == "invisible" then
+			if character then adminSetVisible(character, false) end
+		elseif name == "visible" then
+			if character then adminSetVisible(character, true) end
+		end
+	end
+end
+
+local adminArgKeys = { reason = 300, duration = 20, text = 200, username = 40 }
+
+-- runs one command for a staff member, from the panel or chat
+local function adminRun(actor, name, targetSpec, rawArgs)
+	local staff = jarStaff[actor.userId]
+	if not staff then return { ok = false, message = "Only staff can use admin commands" } end
+	if type(name) ~= "string" or not staff.commands[name] then
+		return { ok = false, message = "Your role cannot use that command" }
+	end
+	if guardRateLimit and not guardRateLimit(actor, "admin", 10, 10) then
+		return { ok = false, message = "Slow down a little" }
+	end
+
+	-- every argument is checked here, whatever the client sent
+	local args = {}
+	if type(rawArgs) == "table" then
+		for key, max in pairs(adminArgKeys) do
+			local value = rawArgs[key]
+			if type(value) == "string" then args[key] = string.sub(value, 1, max) end
+		end
+		if type(rawArgs.number) == "number" and rawArgs.number == rawArgs.number then args.number = rawArgs.number end
+	end
+
+	local command = staff.commands[name]
+	local targets = {}
+	local usesPlayers = false
+	for _, arg in ipairs(command.args or {}) do
+		if arg == "players" then usesPlayers = true end
+	end
+	if usesPlayers then
+		local players = adminResolveTargets(actor, targetSpec)
+		if #players == 0 then return { ok = false, message = "No matching players in this server" } end
+		for _, player in ipairs(players) do table.insert(targets, player.userId) end
+	end
+
+	local result = adminPost("/game/admin/command", {
+		actor = actor.userId,
+		command = name,
+		targets = targets,
+		args = args,
+		placeId = _PLACE_ID,
+	})
+	if not result then return { ok = false, message = "The site could not be reached. Nothing was done." } end
+	local message = tostring(result.message or "")
+	if type(result.refused) == "table" and #result.refused > 0 then
+		local names = {}
+		for _, refused in ipairs(result.refused) do
+			if type(refused) == "table" then table.insert(names, tostring(refused.username)) end
+		end
+		message = message .. " (skipped " .. table.concat(names, ", ") .. ": ranked too high)"
+	end
+	if result.ok ~= true then return { ok = false, message = message } end
+
+	local allowed = {}
+	if type(result.targets) == "table" then
+		for _, id in ipairs(result.targets) do
+			local player = type(id) == "number" and Players:GetPlayerByUserId(id)
+			if player then table.insert(allowed, player) end
+		end
+	end
+	local ok, err = pcall(adminApply, actor, name, allowed, type(result.params) == "table" and result.params or {}, message)
+	if not ok then
+		print("[Orbiter][RCC]: admin command " .. name .. " failed: " .. tostring(err))
+		return { ok = false, message = "Recorded on the site, though the server could not finish it: " .. tostring(err) }
+	end
+	return { ok = true, message = message }
+end
+
+adminRemote.OnServerInvoke = function(player, action, name, targets, args)
+	if action == "whoami" then
+		local staff = jarStaff[player.userId]
+		if not staff and os.time() - (adminLastLoad[player.userId] or 0) >= 20 then
+			adminLoadStaff(player)
+			staff = jarStaff[player.userId]
+		end
+		if not staff then return nil end
+		return { role = staff.role, level = staff.level, commands = staff.list }
+	end
+	if not jarStaff[player.userId] then return nil end
+	if action == "state" then
+		local muted = {}
+		for id in pairs(jarMuted) do muted[id] = true end
+		local frozen = {}
+		for id in pairs(adminFrozen) do frozen[id] = true end
+		local god = {}
+		for id in pairs(adminGod) do god[id] = true end
+		return { muted = muted, frozen = frozen, god = god, locked = adminLocked }
+	end
+	if action == "run" then
+		local ok, result = pcall(adminRun, player, name, targets, args)
+		if ok then return result end
+		print("[Orbiter][RCC]: admin run failed: " .. tostring(result))
+		return { ok = false, message = "Something went wrong on the server" }
+	end
+	return nil
+end
+
+-- chat commands (the chat filter calls this first, so commands are never shown to other players): ";kick name reason", ";ban name 1d reason", ";speed me 50", ";announce text", ";unban name", ";admin"
+adminChatCommand = function(player, message)
+	if string.sub(message, 1, 1) ~= ";" or not jarStaff[player.userId] then return false end
+	local words = {}
+	for word in string.gmatch(string.sub(message, 2), "%S+") do table.insert(words, word) end
+	local name = string.lower(words[1] or "")
+	if name == "" then return true end
+	if name == "admin" or name == "cmds" then
+		adminNotify(player, "open", "")
+		return true
+	end
+	local staff = jarStaff[player.userId]
+	local command = staff.commands[name]
+	if not command then
+		adminNotify(player, "result", "Unknown or not allowed: ;" .. name)
+		return true
+	end
+	local index = 2
+	local targetSpec = nil
+	local args = {}
+	for _, arg in ipairs(command.args or {}) do
+		if arg == "players" then
+			targetSpec = words[index] or ""
+			index = index + 1
+		elseif arg == "duration" or arg == "username" then
+			args[arg] = words[index]
+			index = index + 1
+		elseif arg == "number" then
+			args.number = tonumber(words[index])
+			index = index + 1
+		elseif arg == "reason" or arg == "text" then
+			args[arg] = table.concat(words, " ", index)
+			index = #words + 1
+		end
+	end
+	local result = adminRun(player, name, targetSpec, args)
+	adminNotify(player, "result", (result.ok and "" or "Refused: ") .. tostring(result.message))
+	return true
+end
+
+local function adminWatch(player)
+	if adminLocked and not jarStaff[player.userId] then
+		adminLoadStaff(player)
+		if not jarStaff[player.userId] then
+			pcall(function() player:Kick("This server is locked by staff. Try another server.") end)
+			return
+		end
+	end
+	if not jarStaff[player.userId] then adminLoadStaff(player) end
+	player.CharacterAdded:connect(function(character)
+		-- a respawn ends god mode, freezing and admin-set speed, as the old character is gone
+		adminGod[player.userId] = nil
+		adminFrozen[player.userId] = nil
+	end)
+end
+
+Players.PlayerAdded:connect(adminWatch)
+for _, player in ipairs(Players:GetPlayers()) do adminWatch(player) end
+Players.PlayerRemoving:connect(function(player)
+	adminFrozen[player.userId] = nil
+	adminGod[player.userId] = nil
+	adminLastLoad[player.userId] = nil
+	jarMuted[player.userId] = nil
+end)
 
 ScriptContext:SetTimeout(10)
 ScriptContext.ScriptsDisabled = false
