@@ -546,6 +546,11 @@ for _, container in ipairs({ workspace, game:GetService("ReplicatedStorage"), ga
 end
 
 -- JAR's own remotes. Whatever exists by these names now is the real one. A copy added later is a client trying to stand in for it (possible with FilteringEnabled off) and is removed, and a renamed one gets its name back
+-- CoreGui windows the stock 2016 client makes that older JAR clients do not list as known: the VR panels (Modules/VR/Panel3D) are SurfaceGuis named after the panel, and some are made even outside VR
+local sealStockGuis = {
+	Backpack = true, Dialog = true, Healthbar = true, Keyboard = true, NotificationDetails = true,
+	Notifications = true, RecenterCountdown = true, SettingsMenu = true,
+}
 local sealProtected = { JARList = true, JARAction = true, JARFilteredChat = true, JARAdmin = true, JARYearPackages = true }
 local sealGenuine = setmetatable({}, { __mode = "k" })
 local function protectIn(container)
@@ -699,7 +704,7 @@ sealCheck.OnServerInvoke = function(player, report)
 			end
 			-- unknown windows are the raw material for new rules: staff can turn one into a signature from the anti-cheat log
 			local key = tostring(player.userId) .. name
-			if not reportedGuis[key] then
+			if not reportedGuis[key] and not sealStockGuis[name] then
 				reportedGuis[key] = true
 				guardFlag(player, "client", "unknown CoreGui window: " .. name)
 			end

@@ -30,3 +30,13 @@ func TestSaveContentFileWritesAndReplaces(t *testing.T) {
 		t.Fatalf("temporary file left behind: %v", err)
 	}
 }
+
+func TestHostRCCExePrefersTheHostExe(t *testing.T) {
+	hostExe := filepath.Join(t.TempDir(), "rcc-host", "RCCService.exe")
+	writeRCCDir(t, hostExe)
+
+	got, err := hostRCCExe(hostExe)
+	if err != nil || got != hostExe {
+		t.Fatalf("hostRCCExe = %q, %v, want %q", got, err, hostExe)
+	}
+}
