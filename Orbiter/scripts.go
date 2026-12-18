@@ -540,6 +540,165 @@ Players.PlayerRemoving:connect(function(player)
 	flushGuard()
 end)
 
+-- Seal's client half (the JARSeal CoreScript module) reports every 5 seconds through SealCheck. The server compares each report with what it knows: a local WalkSpeed, JumpPower or gravity the server never set, or body movers only the client has, are flagged; a known executor window kicks. Staff are only logged. Rules (extra executor names, whether every client must run Seal, whether client mismatches kick) come from the Site when the server starts
+local sealRules = { signatures = {}, requireSeal = false, strictClient = false }
+pcall(function()
+	if "_GAMESERVER_KEY" == "" then return end
+	local response = game:HttpPost(url .. "/game/seal/rules", SealHttp:JSONEncode({ key = "_GAMESERVER_KEY" }), true, "application/json")
+	local data = SealHttp:JSONDecode(response)
+	if type(data) ~= "table" then return end
+	if type(data.signatures) == "table" then
+		for _, name in ipairs(data.signatures) do
+			if type(name) == "string" and #name <= 60 then sealRules.signatures[#sealRules.signatures + 1] = name end
+		end
+	end
+	sealRules.requireSeal = data.requireSeal == true
+	sealRules.strictClient = data.strictClient == true
+	print(("[Seal]: %d rules loaded from the Site, requireSeal %s, strictClient %s"):format(#sealRules.signatures, tostring(sealRules.requireSeal), tostring(sealRules.strictClient)))
+end)
+local sealReply = { signatures = sealRules.signatures }
+local sealSignatureSet = {}
+for _, name in ipairs(sealRules.signatures) do sealSignatureSet[name] = true end
+
+local sealClients = {}
+local reportedGuis = {}
+
+local function serverMovers(character)
+	local n = 0
+	if not character then return 0 end
+	for _, part in ipairs(character:GetChildren()) do
+		if part:IsA("BasePart") then
+			for _, m in ipairs(part:GetChildren()) do
+				if m:IsA("BodyVelocity") or m:IsA("BodyGyro") or m:IsA("BodyPosition") or m:IsA("BodyForce") or m:IsA("BodyThrust") then n = n + 1 end
+			end
+		end
+	end
+	return n
+end
+
+local function sealMismatch(player, client, kind, detail)
+	client.mismatch[kind] = (client.mismatch[kind] or 0) + 1
+	guardFlag(player, "client", detail)
+	-- games' own LocalScripts may change these too (sprinting, dashes, low gravity), so they only count once staff turn on strict client checks on the Site. Three reports in a row (15 seconds) rules out a value the server changed between reports
+	if sealRules.strictClient and client.mismatch[kind] >= 3 then guardKick(player, "changed their own game (" .. kind .. ")") end
+end
+
+local sealCheck = Instance.new("RemoteFunction")
+sealCheck.Name = "SealCheck"
+sealCheck.OnServerInvoke = function(player, report)
+	-- join verification (when present) decides who the player really is
+	if jarVerifiedOk and not jarVerifiedOk(player) then return nil end
+	if not guardRateLimit(player, "seal", 3, 4) then return nil end
+	local client = sealClients[player]
+	if not client then
+		client = { mismatch = {} }
+		sealClients[player] = client
+	end
+	client.last = os.time()
+	if type(report) ~= "table" or report.v ~= 1 then
+		guardFlag(player, "client", "a Seal report in the wrong shape")
+		return nil
+	end
+	client.ok = true
+
+	local hits = type(report.hits) == "table" and report.hits or {}
+	for i = 1, math.min(#hits, 8) do
+		local name = hits[i]
+		if type(name) == "string" then
+			guardKick(player, "executor detected (" .. name:sub(1, 40) .. ")")
+			return nil
+		end
+	end
+	local guis = type(report.guis) == "table" and report.guis or {}
+	for i = 1, math.min(#guis, 8) do
+		local name = guis[i]
+		if type(name) == "string" then
+			name = name:sub(1, 40)
+			if sealSignatureSet[name] then
+				guardKick(player, "executor detected (" .. name .. ")")
+				return nil
+			end
+			-- unknown windows are the raw material for new rules: staff can turn one into a signature from the anti-cheat log
+			local key = tostring(player.userId) .. name
+			if not reportedGuis[key] then
+				reportedGuis[key] = true
+				guardFlag(player, "client", "unknown CoreGui window: " .. name)
+			end
+		end
+	end
+
+	local character = player.Character
+	local humanoid = humanoidOf(character)
+	if sealFilteringEnabled and humanoid and humanoid.Health > 0 and not sealExempt(player) then
+		local ws, jp, grav, movers = tonumber(report.ws), tonumber(report.jp), tonumber(report.grav), tonumber(report.movers)
+		if ws and ws >= 0 and ws > humanoid.WalkSpeed + 0.5 then
+			sealMismatch(player, client, "walkspeed", ("local WalkSpeed %d, server %d"):format(ws, humanoid.WalkSpeed))
+		else
+			client.mismatch.walkspeed = 0
+		end
+		local serverJump = 50
+		pcall(function() serverJump = humanoid.JumpPower end)
+		if jp and jp >= 0 and jp > serverJump + 0.5 then
+			sealMismatch(player, client, "jumppower", ("local JumpPower %d, server %d"):format(jp, serverJump))
+		else
+			client.mismatch.jumppower = 0
+		end
+		local serverGravity = -1
+		pcall(function() serverGravity = workspace.Gravity end)
+		if grav and grav >= 0 and serverGravity >= 0 and math.abs(grav - serverGravity) > 1 then
+			sealMismatch(player, client, "gravity", ("local gravity %d, server %d"):format(grav, serverGravity))
+		else
+			client.mismatch.gravity = 0
+		end
+		if movers and movers > serverMovers(character) then
+			sealMismatch(player, client, "movers", ("%d body movers only on the client (flying)"):format(movers - serverMovers(character)))
+		else
+			client.mismatch.movers = 0
+		end
+	end
+	return sealReply
+end
+do
+	local robloxStorage = nil
+	pcall(function() robloxStorage = game:GetService("RobloxReplicatedStorage") end)
+	sealCheck.Parent = robloxStorage or game:GetService("ReplicatedStorage")
+end
+sealProtected.SealCheck = true
+
+-- a client that reported and then went quiet stopped Seal; one that never reports runs an older client
+local sealJoined = {}
+Players.PlayerAdded:connect(function(player) sealJoined[player] = os.time() end)
+local lastSealSweep = 0
+RunService.Heartbeat:connect(function()
+	local now = os.time()
+	if now == lastSealSweep then return end
+	lastSealSweep = now
+	for _, player in ipairs(Players:GetPlayers()) do
+		local client = sealClients[player]
+		local joined = sealJoined[player] or now
+		if client and client.ok then
+			local quiet = now - client.last
+			if quiet > 45 then
+				guardKick(player, "Seal stopped responding")
+			elseif quiet > 20 then
+				guardFlag(player, "client", ("no Seal report for %ds"):format(quiet))
+			end
+		elseif now - joined > 90 and not (client and client.noted) then
+			if not client then client = { mismatch = {} }; sealClients[player] = client end
+			client.noted = true
+			if sealRules.requireSeal then
+				guardKick(player, "this server needs the latest JAR client")
+			else
+				guardFlag(player, "client", "no Seal reports (older client)")
+			end
+		end
+	end
+end)
+Players.PlayerRemoving:connect(function(player)
+	sealClients[player] = nil
+	sealJoined[player] = nil
+end)
+
 NetworkServer:Start(_SERVER_PORT)
 print "[Orbiter][RCC]: network server started"
 _PRESENCE_PING
