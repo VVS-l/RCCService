@@ -33,6 +33,8 @@ local NetworkServer = game:GetService("NetworkServer")
 local Players = game:GetService("Players")
 local Visit = game:GetService("Visit")
 local RunService = game:GetService("RunService")
+local ContentProvider = game:GetService("ContentProvider")
+local InsertService = game:GetService("InsertService")
 
 pcall(function() settings().Network.UseInstancePacketCache = true end)
 pcall(function() settings().Network.UsePhysicsPacketCache = true end)
@@ -53,7 +55,7 @@ pcall(function() Players:SetAbuseReportUrl("_ABUSE_REPORT_URL") end)
 -- the engine's own chat filter, which filters each message before it is passed on to other players, so even a modded client never receives the raw text
 pcall(function() Players:SetChatFilterUrl(url .. "/moderation/filtertext") end)
 pcall(function() ScriptInformationProvider = game:GetService("ScriptInformationProvider"); ScriptInformationProvider:SetAssetUrl(url .. "/asset/") end)
-pcall(function() ContentProvider:SetBaseUrl(url) end)
+pcall(function() ContentProvider:SetBaseUrl(url .. "/") end)
 pcall(function() game:GetService("BadgeService"):SetPlaceId(_PLACE_ID) end)
 pcall(function() game:GetService("BadgeService"):SetIsBadgeLegalUrl("") end)
 pcall(function() InsertService:SetBaseSetsUrl(url .. "/Game/Tools/InsertAsset.ashx?nsets=10&type=base") end)
@@ -68,11 +70,474 @@ if _MAP_LOCATION ~= "" then
 	print "[Orbiter][RCC]: map loaded"
 end
 
+-- Seal: FilteringEnabled is on unless the place's owner chose legacy mode on the Site (the serve loadscript carries the choice). It is set after the map loads, since the place file carries its own value. Game scripts also lose loadstring and HttpService, the two ways a free-model backdoor fetches and runs code from outside
+local sealFilteringEnabled = _FILTERING_ENABLED
+pcall(function() workspace.FilteringEnabled = sealFilteringEnabled end)
+pcall(function() game:GetService("ServerScriptService").LoadStringEnabled = false end)
+pcall(function() game:GetService("HttpService").HttpEnabled = false end)
+print("[Seal]: FilteringEnabled " .. tostring(workspace.FilteringEnabled))
+
 Players.PlayerAdded:connect(function(player)
 	print("Player " .. player.userId .. " added")
 end)
 Players.PlayerRemoving:connect(function(player)
 	print("Player " .. player.userId .. " leaving")
+end)
+
+-- JAR player list bridge: the server half of the custom player list. Two RemoteFunctions in ReplicatedStorage answer the JARPlayerList LocalScript from the Site's /game/social routes. The acting player always comes from the invoking Player, never from what the client sends, and the shared key stays in this server-only job. wait() never resumes here, so everything runs inside the invoke callbacks.
+pcall(function()
+	local key = "_GAMESERVER_KEY"
+	if key == "" then
+		print "[JAR] player list bridge off: no gameserver key is set"
+		return
+	end
+	local HttpService = game:GetService("HttpService")
+	local BridgePlayers = game:GetService("Players")
+	local headshotBase = url .. "/Thumbs/Avatar.ashx?x=100&y=100&userId="
+
+	local function post(path, body)
+		local ok, res = pcall(function()
+			return game:HttpPost(url .. path, HttpService:JSONEncode(body), true, "application/json")
+		end)
+		if not ok then
+			print("[JAR] bridge " .. path .. " failed: " .. tostring(res))
+			return nil
+		end
+		local dok, data = pcall(function() return HttpService:JSONDecode(res) end)
+		if dok and type(data) == "table" then return data end
+		print("[JAR] bridge " .. path .. " returned no JSON")
+		return nil
+	end
+
+	-- a small per-player throttle, so one client cannot hammer the Site
+	local lastCall = {}
+	local function allowed(player, kind, gap)
+		local k = kind .. tostring(player.userId)
+		local now = tick()
+		if lastCall[k] and now - lastCall[k] < gap then return false end
+		lastCall[k] = now
+		return true
+	end
+
+	local cached = {}
+	local validActions = { friend = true, accept = true, unfriend = true, cancel = true, decline = true, block = true, unblock = true }
+
+	local listRemote = Instance.new("RemoteFunction")
+	listRemote.Name = "JARList"
+	listRemote.OnServerInvoke = function(player)
+		if cached[player] and not allowed(player, "l", 1) then return cached[player] end
+		local players = BridgePlayers:GetPlayers()
+		local others = {}
+		for i, p in ipairs(players) do others[i] = p.userId end
+		local data = post("/game/social/relations", { key = key, viewer = player.userId, others = others })
+		local info = (data and type(data.players) == "table") and data.players or {}
+		local entries = {}
+		for _, p in ipairs(players) do
+			local e = info[tostring(p.userId)] or {}
+			local icons = {}
+			if type(e.icons) == "table" then
+				for _, icon in ipairs(e.icons) do
+					-- the 2016 client only loads images from a fixed list of paths ("Request failed", never sent, for anything else), so icons use thumbs/asset.ashx, which Caddy maps back to /api/name-icon
+					local image = tostring(icon.image or "")
+					local iconId, version = image:match("/api/name%-icon/([%w_%-]+)%.png%?v=(%w+)")
+					if iconId then
+						image = "http://www.roblox.com/Thumbs/Asset.ashx?jaricon=" .. iconId .. "&v=" .. version
+					end
+					icons[#icons + 1] = { image = image, name = tostring(icon.name or "") }
+				end
+			end
+			entries[#entries + 1] = {
+				userId = p.userId,
+				name = p.Name,
+				headshot = headshotBase .. tostring(p.userId),
+				icons = icons,
+				friend = e.friend == true,
+				incoming = e.incoming == true,
+				outgoing = e.outgoing == true,
+				blocked = e.blocked == true,
+				isLocal = p == player,
+				showNametag = e.showNametag,
+				chatRole = type(e.chatRole) == "string" and e.chatRole or "none",
+				-- the viewer's own settings (such as the client theme), passed through unchanged
+				prefs = (p == player) and (e.prefs or (data and data.prefs)) or nil,
+				friendsOnline = (p == player) and (e.friendsOnline or (data and data.friendsOnline)) or nil,
+			}
+		end
+		cached[player] = entries
+		return entries
+	end
+
+	local actionRemote = Instance.new("RemoteFunction")
+	actionRemote.Name = "JARAction"
+	actionRemote.OnServerInvoke = function(player, action, target, value)
+		-- setpref saves one of the player's own settings to their account; the player is always the invoking one
+		if action == "setpref" then
+			local pref = target
+			if type(pref) ~= "string" or #pref == 0 or #pref > 64 then return nil end
+			if type(value) ~= "boolean" and (type(value) ~= "string" or #value > 200) then return nil end
+			if not allowed(player, "p", 0.25) then return nil end
+			cached[player] = nil
+			local data = post("/game/social/pref", { key = key, actor = player.userId, pref = pref, value = value })
+			if not data or data.ok == false then return nil end
+			return { ok = true }
+		end
+		if type(action) ~= "string" or not validActions[action] then return nil end
+		target = tonumber(target)
+		if not target or target == player.userId then return nil end
+		if not allowed(player, "a", 0.5) then return nil end
+		cached[player] = nil
+		local data = post("/game/social/action", { key = key, actor = player.userId, target = target, action = action })
+		local s = data and data.state
+		if type(s) ~= "table" then return nil end
+		print(("[JAR] bridge action %s by %d on %d"):format(action, player.userId, target))
+		return { friend = s.friend == true, incoming = s.incoming == true, outgoing = s.outgoing == true, blocked = s.blocked == true }
+	end
+
+	BridgePlayers.PlayerRemoving:connect(function(player)
+		cached[player] = nil
+		lastCall["l" .. tostring(player.userId)] = nil
+		lastCall["a" .. tostring(player.userId)] = nil
+		lastCall["p" .. tostring(player.userId)] = nil
+	end)
+
+	local rs = game:GetService("ReplicatedStorage")
+	listRemote.Parent = rs
+	actionRemote.Parent = rs
+
+	-- the client half: the JARPlayerList LocalScript, loaded from RCC's content folder into StarterPlayerScripts
+	local sp = game:GetService("StarterPlayer")
+	local sps = sp:FindFirstChild("StarterPlayerScripts")
+	if not sps then sps = Instance.new("StarterPlayerScripts"); sps.Parent = sp end
+	local ok, objs = pcall(function() return game:GetObjects("rbxasset://jarplayerlist.rbxmx") end)
+	if ok and objs[1] then
+		objs[1].Parent = sps
+		print "[JAR] player list bridge ready, JARPlayerList in StarterPlayerScripts"
+	else
+		print("[JAR] player list bridge ready, but JARPlayerList failed to load: " .. tostring(objs))
+	end
+end)
+
+-- Seal, JAR's anti-cheat (server half). The server has the final say: it watches every character's movement, the remotes players fire, chat and tools, and moves back, kicks, or flags whoever breaks the rules. Everything it notices goes to the Orbiter in batches, which passes it on to the Site's anti-cheat log. Staff are never reset or kicked. wait() never resumes in this job, so all of it runs from Heartbeat and engine events
+-- staff levels and staff-granted movement, filled in by the in-game admin panel: jarStaff[userId] = { level = n }, jarAdminExempt[userId] = os.time() deadline (math.huge for "until removed")
+local jarStaff = {}
+local jarAdminExempt = {}
+local SealHttp = game:GetService("HttpService")
+local sealJobId = ""
+pcall(function() sealJobId = game.JobId end)
+
+local function sealIsStaff(player)
+	local s = jarStaff[player.userId]
+	return s ~= nil and type(s.level) == "number" and s.level >= 12
+end
+
+local function sealExempt(player)
+	return sealIsStaff(player) or (jarAdminExempt[player.userId] or 0) > os.time()
+end
+
+-- the event log, flushed every few seconds like the chat log, since each post holds up the game until it returns
+local guardBuffer = {}
+local lastGuardFlush = os.time()
+local guardSentThisMinute = 0
+local guardMinute = 0
+
+local function flushGuard()
+	if #guardBuffer == 0 then return end
+	local batch = guardBuffer
+	guardBuffer = {}
+	lastGuardFlush = os.time()
+	local ok, body = pcall(function() return SealHttp:JSONEncode({ jobId = sealJobId, events = batch }) end)
+	if not ok then
+		print("[Seal]: failed to encode events: " .. tostring(body))
+		return
+	end
+	pcall(function() game:HttpPost("_GUARD_URL", body, true, "text/json") end)
+end
+
+-- the same thing about the same player is logged at most once every 10 seconds, and the whole server sends at most 120 events a minute, so a flood cannot become a flood of posts
+local lastLogged = {}
+local function guardFlag(player, kind, detail, action)
+	local userId = player and player.userId or 0
+	action = action or "flag"
+	local key = tostring(userId) .. kind .. action
+	local now = os.time()
+	if action == "flag" and lastLogged[key] and now - lastLogged[key] < 10 then return end
+	lastLogged[key] = now
+	if guardMinute ~= math.floor(now / 60) then
+		guardMinute = math.floor(now / 60)
+		guardSentThisMinute = 0
+	end
+	if guardSentThisMinute >= 120 and action ~= "kick" then return end
+	guardSentThisMinute = guardSentThisMinute + 1
+	print(("[Seal]: %s %s %d: %s"):format(action, kind, userId, tostring(detail)))
+	guardBuffer[#guardBuffer + 1] = { user = userId, kind = kind, detail = tostring(detail or ""):sub(1, 300), action = action, time = os.time() }
+	if #guardBuffer >= 50 or action == "kick" then flushGuard() end
+end
+
+-- removes a player and logs why. Staff are only logged
+local function guardKick(player, reason)
+	if not player or not player.Parent then return end
+	if sealExempt(player) then
+		guardFlag(player, "staff", "would have been kicked: " .. tostring(reason))
+		return
+	end
+	guardFlag(player, "kick", tostring(reason), "kick")
+	pcall(function() player:Kick("Seal: you were removed from this server. (" .. tostring(reason) .. ")") end)
+end
+
+-- a sliding budget per player and bucket: true while the player has made at most max calls in the last window seconds
+local buckets = {}
+local function guardRateLimit(player, bucket, max, window)
+	local k = bucket .. tostring(player.userId)
+	local now = tick()
+	local b = buckets[k]
+	if not b or now - b.start >= window then
+		b = { start = now, count = 0 }
+		buckets[k] = b
+	end
+	b.count = b.count + 1
+	return b.count <= max
+end
+
+-- strikes: offences add up and fade over time, so a stutter is forgiven and a pattern is not
+local strikes = {}
+local function strike(player, kind, amount)
+	local k = kind .. tostring(player.userId)
+	local now = tick()
+	local s = strikes[k]
+	if not s then s = { value = 0, at = now }; strikes[k] = s end
+	-- one strike fades every 10 seconds
+	s.value = math.max(0, s.value - (now - s.at) / 10) + amount
+	s.at = now
+	return s.value
+end
+
+-- movement. Every quarter second the server compares where each character is with where it was. Too fast for its WalkSpeed for 3 seconds, or in the air with nothing holding it up for 4, and the character is put back where it last stood legitimately. Repeat it and the player is kicked
+local SAMPLE = 0.25
+local moveState = {}
+local downRay = Vector3.new(0, -9, 0)
+
+local function rootOf(character)
+	return character and (character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Torso"))
+end
+
+local function humanoidOf(character)
+	if not character then return nil end
+	for _, child in ipairs(character:GetChildren()) do
+		if child:IsA("Humanoid") then return child end
+	end
+	return nil
+end
+
+-- something the game itself put in the character to move it (a jetpack, a rocket, a vehicle), which only the server can add while FilteringEnabled is on
+local function hasServerMover(character)
+	for _, d in ipairs(character:GetChildren()) do
+		if d:IsA("BasePart") then
+			for _, m in ipairs(d:GetChildren()) do
+				if m:IsA("BodyVelocity") or m:IsA("BodyPosition") or m:IsA("BodyForce") or m:IsA("BodyThrust") or m:IsA("RocketPropulsion") then return true end
+			end
+		end
+	end
+	return false
+end
+
+local function putBack(player, root, state, kind, detail)
+	pcall(function()
+		root.Velocity = Vector3.new(0, 0, 0)
+		root.CFrame = CFrame.new(state.lastGood)
+	end)
+	state.pos = state.lastGood
+	state.resets = state.resets + 1
+	guardFlag(player, kind, detail, "reset")
+	-- 5 put-backs inside a minute is no accident
+	if strike(player, "reset", 1) >= 5 then guardKick(player, "moving in ways the game does not allow (" .. kind .. ")") end
+end
+
+local function checkMovement(player, now)
+	local state = moveState[player]
+	local character = player.Character
+	local root = rootOf(character)
+	local humanoid = humanoidOf(character)
+	if not root or not humanoid or humanoid.Health <= 0 then moveState[player] = nil; return end
+	if not state or state.root ~= root then
+		moveState[player] = { root = root, pos = root.Position, lastGood = root.Position, at = now, speedStrikes = 0, airTime = 0, resets = 0 }
+		return
+	end
+	local dt = now - state.at
+	if dt < SAMPLE then return end
+	local pos = root.Position
+	state.at = now
+	local seated = humanoid.Sit or humanoid.PlatformStand or root.Anchored
+	if sealExempt(player) or seated or hasServerMover(character) then
+		state.pos, state.lastGood, state.speedStrikes, state.airTime = pos, pos, 0, 0
+		return
+	end
+
+	-- horizontal speed against what the server says this character may walk at, with room for lag and slopes
+	local flat = Vector3.new(pos.X - state.pos.X, 0, pos.Z - state.pos.Z).magnitude
+	local speed = flat / dt
+	local allowed = math.max(humanoid.WalkSpeed, 16) * 2 + 10
+	if flat > 150 and flat / dt > allowed * 4 then
+		-- one big jump. Game scripts teleport players too, so this alone is only noted
+		guardFlag(player, "teleport", ("moved %d studs in %.2fs"):format(flat, dt))
+	end
+	if speed > allowed then
+		state.speedStrikes = state.speedStrikes + 1
+	else
+		state.speedStrikes = math.max(0, state.speedStrikes - 1)
+	end
+	if state.speedStrikes >= 12 then
+		state.speedStrikes = 0
+		putBack(player, root, state, "speed", ("%d studs/s for 3s (WalkSpeed %d, limit %d)"):format(speed, humanoid.WalkSpeed, allowed))
+		return
+	end
+
+	-- flying: nothing under the character and not falling
+	local ground = workspace:FindPartOnRay(Ray.new(pos, downRay), character)
+	local falling = (pos.Y - state.pos.Y) / dt < -2
+	local climbing = false
+	pcall(function() climbing = humanoid:GetState() == Enum.HumanoidStateType.Climbing end)
+	if not climbing then
+		-- a ladder or truss right in front of the character
+		local ahead = workspace:FindPartOnRay(Ray.new(pos, root.CFrame.lookVector * 3), character)
+		climbing = ahead ~= nil
+	end
+	if ground or falling or climbing then
+		state.airTime = 0
+	else
+		state.airTime = state.airTime + dt
+	end
+	if state.airTime >= 4 then
+		state.airTime = 0
+		putBack(player, root, state, "fly", ("in the air for 4s at height %d"):format(pos.Y))
+		return
+	end
+
+	-- noclip: the straight line from the last spot to this one goes through a solid wall
+	local delta = pos - state.pos
+	if delta.magnitude > 1 and delta.magnitude < 40 then
+		local hit = workspace:FindPartOnRay(Ray.new(state.pos, delta), character)
+		if hit and hit.CanCollide and hit.Transparency < 1 and not hit:IsDescendantOf(character) and not humanoidOf(hit.Parent) then
+			if strike(player, "noclip", 1) >= 4 then
+				putBack(player, root, state, "noclip", "walked through " .. hit:GetFullName())
+				return
+			end
+		end
+	end
+
+	state.pos = pos
+	if ground and state.speedStrikes == 0 then state.lastGood = pos end
+
+	-- with FilteringEnabled off a client's own WalkSpeed or JumpPower replicates, so very high values are worth a look
+	if not sealFilteringEnabled and (humanoid.WalkSpeed > 100 or humanoid.JumpPower > 200) then
+		guardFlag(player, "speed", ("WalkSpeed %d, JumpPower %d (legacy mode)"):format(humanoid.WalkSpeed, humanoid.JumpPower))
+	end
+end
+
+RunService.Heartbeat:connect(function()
+	local now = tick()
+	for _, player in ipairs(Players:GetPlayers()) do
+		local ok, err = pcall(checkMovement, player, now)
+		if not ok then print("[Seal]: movement check failed: " .. tostring(err)) end
+	end
+	if #guardBuffer > 0 and os.time() - lastGuardFlush >= 5 then flushGuard() end
+end)
+
+-- remotes. Every RemoteEvent the game makes gets a counting listener, so a client that floods any of them is flagged and then kicked. (RemoteFunctions take only one handler, so the JAR ones count calls themselves through guardRateLimit)
+local watchedRemotes = setmetatable({}, { __mode = "k" })
+local function watchRemote(obj)
+	if watchedRemotes[obj] or not obj:IsA("RemoteEvent") then return end
+	watchedRemotes[obj] = true
+	obj.OnServerEvent:connect(function(player, ...)
+		if guardRateLimit(player, "remote", 60, 1) then return end
+		local count = buckets["remote" .. tostring(player.userId)].count
+		if count == 61 then guardFlag(player, "remote", "more than 60 remote events a second, latest " .. obj:GetFullName()) end
+		if count > 300 then guardKick(player, "flooding the server with remote events") end
+	end)
+end
+-- GetDescendants is too new for this engine
+local function eachDescendant(obj, fn)
+	for _, child in ipairs(obj:GetChildren()) do
+		fn(child)
+		eachDescendant(child, fn)
+	end
+end
+for _, container in ipairs({ workspace, game:GetService("ReplicatedStorage"), game:GetService("Lighting") }) do
+	eachDescendant(container, function(d) pcall(watchRemote, d) end)
+	container.DescendantAdded:connect(function(d) pcall(watchRemote, d) end)
+end
+
+-- JAR's own remotes. Whatever exists by these names now is the real one. A copy added later is a client trying to stand in for it (possible with FilteringEnabled off) and is removed, and a renamed one gets its name back
+local sealProtected = { JARList = true, JARAction = true, JARFilteredChat = true, JARAdmin = true }
+local sealGenuine = setmetatable({}, { __mode = "k" })
+local function protectIn(container)
+	if not container then return end
+	for _, child in ipairs(container:GetChildren()) do
+		if sealProtected[child.Name] then
+			sealGenuine[child] = child.Name
+			child.Changed:connect(function(prop)
+				if prop == "Name" and child.Name ~= sealGenuine[child] then
+					guardFlag(nil, "bridge", child:GetFullName() .. " was renamed")
+					pcall(function() child.Name = sealGenuine[child] end)
+				end
+			end)
+		end
+	end
+	container.ChildAdded:connect(function(child)
+		if sealProtected[child.Name] and not sealGenuine[child] then
+			guardFlag(nil, "bridge", "a fake " .. child.Name .. " " .. child.ClassName .. " appeared and was removed")
+			pcall(function() child:Destroy() end)
+		end
+	end)
+	container.ChildRemoved:connect(function(child)
+		if sealGenuine[child] then guardFlag(nil, "bridge", child.Name .. " was removed from " .. container.Name) end
+	end)
+end
+-- the admin panel's remote is made further down, so the RobloxReplicatedStorage one is protected once the server starts running
+local sealProtectStarted = false
+local function sealProtectRemotes()
+	if sealProtectStarted then return end
+	sealProtectStarted = true
+	protectIn(game:GetService("ReplicatedStorage"))
+	local robloxStorage = nil
+	pcall(function() robloxStorage = game:GetService("RobloxReplicatedStorage") end)
+	protectIn(robloxStorage)
+end
+
+-- tools: a pile of new tools in a few seconds is a client handing itself items. Equipping moves a tool between the backpack and the character, so each tool counts once
+local seenTools = setmetatable({}, { __mode = "k" })
+local function watchTools(player, container)
+	container.ChildAdded:connect(function(child)
+		if not child:IsA("Tool") and not child:IsA("HopperBin") then return end
+		if seenTools[child] then return end
+		seenTools[child] = true
+		if not guardRateLimit(player, "tools", 15, 10) then
+			if buckets["tools" .. tostring(player.userId)].count == 16 then guardFlag(player, "tools", "more than 15 tools in 10s, latest " .. child.Name) end
+		end
+	end)
+end
+
+local function sealPlayer(player)
+	pcall(function()
+		local backpack = player:FindFirstChild("Backpack")
+		if backpack then watchTools(player, backpack) end
+		player.ChildAdded:connect(function(child) if child.Name == "Backpack" then watchTools(player, child) end end)
+		player.CharacterAdded:connect(function(character) moveState[player] = nil; watchTools(player, character) end)
+		if player.Character then watchTools(player, player.Character) end
+	end)
+end
+Players.PlayerAdded:connect(sealPlayer)
+for _, player in ipairs(Players:GetPlayers()) do sealPlayer(player) end
+
+Players.PlayerRemoving:connect(function(player)
+	moveState[player] = nil
+	jarStaff[player.userId] = nil
+	jarAdminExempt[player.userId] = nil
+	local id = tostring(player.userId)
+	for _, k in ipairs({ "remote", "tools", "chat", "admin", "reset", "noclip" }) do
+		buckets[k .. id] = nil
+		strikes[k .. id] = nil
+	end
+	flushGuard()
 end)
 
 NetworkServer:Start(_SERVER_PORT)
@@ -182,6 +647,14 @@ end
 -- chatType is "All", "Team", or "Whisper"
 local function passOnChat(chatType, player, message, target)
 	if type(message) ~= "string" or message == "" then return end
+	-- Seal: each message waits on the Site's filter, which holds up the whole server, so a player gets 6 messages every 10 seconds and longer ones are cut to the 2016 chat box's 200 characters
+	if not sealExempt(player) and not guardRateLimit(player, "chat", 6, 10) then
+		local count = buckets["chat" .. tostring(player.userId)].count
+		if count == 7 then guardFlag(player, "chatSpam", "more than 6 messages in 10s") end
+		if count > 40 then guardKick(player, "chat spam") end
+		return
+	end
+	if #message > 200 then message = message:sub(1, 200) end
 	local filtered = filterChat(player, message)
 	if chatType == "Whisper" and target then
 		fireChat(function() filteredChat:FireClient(player, player, filtered, chatType, target) end)
@@ -208,6 +681,9 @@ for _, player in ipairs(Players:GetPlayers()) do filterChatOf(player) end
 
 ScriptContext:SetTimeout(10)
 ScriptContext.ScriptsDisabled = false
+
+-- Seal: protect JAR's remotes now that all of them exist
+sealProtectRemotes()
 
 game:GetService("RunService"):Run()`
 )

@@ -35,6 +35,8 @@ type orbiter struct {
 	// chat batches from gameservers waiting to go to the Site, set up by the first batch (see chatlog.go)
 	chatOnce sync.Once
 	chatQueue chan chatForward
+	guardOnce sync.Once
+	guardQueue chan guardForward
 }
 
 const (
@@ -114,6 +116,7 @@ func (o *orbiter) loopbackMux() http.Handler {
 	mux.HandleFunc("POST /hostping/{id}", o.hostPingRoute)
 	mux.HandleFunc("POST /abusereport/{id}", o.abuseReportRoute)
 	mux.HandleFunc("POST /chatlog/{id}", o.chatLogRoute)
+	mux.HandleFunc("POST /anticheat/{id}", o.guardRoute)
 	mux.HandleFunc("GET /serve/{id}", o.serveRoute)
 
 	return mux
