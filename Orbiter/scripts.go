@@ -1577,15 +1577,20 @@ ScriptContext:SetTimeout(10)
 ScriptContext.ScriptsDisabled = false
 
 -- CoreGUI years: each year's own in-game interface, as ModuleScripts the client's CoreScripts run in place of the 2016 one (the client's Modules/JARYearGui). They come from the Site, so a new year needs no client build, and the server compiles them, because the 0.271 client has no Lua compiler. RobloxReplicatedStorage keeps them out of game scripts' reach. Without them the client recolours its 2016 interface instead
-pcall(function()
-	local holder = game:GetService("RobloxReplicatedStorage")
-	local objs = game:GetObjects(url .. "/game/years.rbxmx")
-	if objs and objs[1] then
-		objs[1].Name = "JARYearPackages"
-		objs[1].Parent = holder
-		print "[JAR] CoreGUI year packages loaded"
-	end
-end)
+do
+	local ok, err = pcall(function()
+		local holder = game:GetService("RobloxReplicatedStorage")
+		local objs = game:GetObjects(url .. "/game/years.rbxmx")
+		if not objs or not objs[1] then error("no objects in " .. url .. "/game/years.rbxmx") end
+		local packages = objs[1]
+		packages.Name = "JARYearPackages"
+		packages.Parent = holder
+		local names = {}
+		for _, child in ipairs(packages:GetChildren()) do table.insert(names, child.Name) end
+		print("[JAR] CoreGUI year packages loaded: " .. table.concat(names, ", "))
+	end)
+	if not ok then print("[JAR] CoreGUI year packages failed to load: " .. tostring(err)) end
+end
 
 -- Seal: protect JAR's remotes now that all of them exist
 sealProtectRemotes()
