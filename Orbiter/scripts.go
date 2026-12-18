@@ -1580,8 +1580,9 @@ ScriptContext.ScriptsDisabled = false
 do
 	local ok, err = pcall(function()
 		local holder = game:GetService("RobloxReplicatedStorage")
-		local objs = game:GetObjects(url .. "/game/years.rbxmx")
-		if not objs or not objs[1] then error("no objects in " .. url .. "/game/years.rbxmx") end
+		-- the Orbiter saves them into RCC's content folder before the server starts, as this RCC does not load models over http here
+		local objs = game:GetObjects("rbxasset://jaryears.rbxmx")
+		if not objs or not objs[1] then error("no objects in rbxasset://jaryears.rbxmx") end
 		local packages = objs[1]
 		packages.Name = "JARYearPackages"
 		packages.Parent = holder
