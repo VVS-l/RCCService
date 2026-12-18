@@ -39,6 +39,7 @@ func TestTemplatePlaceholders(t *testing.T) {
 				"_ABUSE_REPORT_URL",
 				"_BASE_URL",
 				"_CHATLOG_URL",
+				"_GAMESERVER_KEY",
 				"_HOSTPING_URL",
 				"_MAP_LOCATION",
 				"_PLACE_ID",

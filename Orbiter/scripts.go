@@ -33,6 +33,8 @@ local NetworkServer = game:GetService("NetworkServer")
 local Players = game:GetService("Players")
 local Visit = game:GetService("Visit")
 local RunService = game:GetService("RunService")
+local ContentProvider = game:GetService("ContentProvider")
+local InsertService = game:GetService("InsertService")
 
 pcall(function() settings().Network.UseInstancePacketCache = true end)
 pcall(function() settings().Network.UsePhysicsPacketCache = true end)
@@ -53,7 +55,7 @@ pcall(function() Players:SetAbuseReportUrl("_ABUSE_REPORT_URL") end)
 -- the engine's own chat filter, which filters each message before it is passed on to other players, so even a modded client never receives the raw text
 pcall(function() Players:SetChatFilterUrl(url .. "/moderation/filtertext") end)
 pcall(function() ScriptInformationProvider = game:GetService("ScriptInformationProvider"); ScriptInformationProvider:SetAssetUrl(url .. "/asset/") end)
-pcall(function() ContentProvider:SetBaseUrl(url) end)
+pcall(function() ContentProvider:SetBaseUrl(url .. "/") end)
 pcall(function() game:GetService("BadgeService"):SetPlaceId(_PLACE_ID) end)
 pcall(function() game:GetService("BadgeService"):SetIsBadgeLegalUrl("") end)
 pcall(function() InsertService:SetBaseSetsUrl(url .. "/Game/Tools/InsertAsset.ashx?nsets=10&type=base") end)
@@ -73,6 +75,139 @@ Players.PlayerAdded:connect(function(player)
 end)
 Players.PlayerRemoving:connect(function(player)
 	print("Player " .. player.userId .. " leaving")
+end)
+
+-- JAR player list bridge: the server half of the custom player list. Two RemoteFunctions in ReplicatedStorage answer the JARPlayerList LocalScript from the Site's /game/social routes. The acting player always comes from the invoking Player, never from what the client sends, and the shared key stays in this server-only job. wait() never resumes here, so everything runs inside the invoke callbacks.
+pcall(function()
+	local key = "_GAMESERVER_KEY"
+	if key == "" then
+		print "[JAR] player list bridge off: no gameserver key is set"
+		return
+	end
+	local HttpService = game:GetService("HttpService")
+	local BridgePlayers = game:GetService("Players")
+	local headshotBase = url .. "/Thumbs/Avatar.ashx?x=100&y=100&userId="
+
+	local function post(path, body)
+		local ok, res = pcall(function()
+			return game:HttpPost(url .. path, HttpService:JSONEncode(body), true, "application/json")
+		end)
+		if not ok then
+			print("[JAR] bridge " .. path .. " failed: " .. tostring(res))
+			return nil
+		end
+		local dok, data = pcall(function() return HttpService:JSONDecode(res) end)
+		if dok and type(data) == "table" then return data end
+		print("[JAR] bridge " .. path .. " returned no JSON")
+		return nil
+	end
+
+	-- a small per-player throttle, so one client cannot hammer the Site
+	local lastCall = {}
+	local function allowed(player, kind, gap)
+		local k = kind .. tostring(player.userId)
+		local now = tick()
+		if lastCall[k] and now - lastCall[k] < gap then return false end
+		lastCall[k] = now
+		return true
+	end
+
+	local cached = {}
+	local validActions = { friend = true, accept = true, unfriend = true, cancel = true, decline = true, block = true, unblock = true }
+
+	local listRemote = Instance.new("RemoteFunction")
+	listRemote.Name = "JARList"
+	listRemote.OnServerInvoke = function(player)
+		if cached[player] and not allowed(player, "l", 1) then return cached[player] end
+		local players = BridgePlayers:GetPlayers()
+		local others = {}
+		for i, p in ipairs(players) do others[i] = p.userId end
+		local data = post("/game/social/relations", { key = key, viewer = player.userId, others = others })
+		local info = (data and type(data.players) == "table") and data.players or {}
+		local entries = {}
+		for _, p in ipairs(players) do
+			local e = info[tostring(p.userId)] or {}
+			local icons = {}
+			if type(e.icons) == "table" then
+				for _, icon in ipairs(e.icons) do
+					-- the 2016 client only loads images from a fixed list of paths ("Request failed", never sent, for anything else), so icons use thumbs/asset.ashx, which Caddy maps back to /api/name-icon
+					local image = tostring(icon.image or "")
+					local iconId, version = image:match("/api/name%-icon/([%w_%-]+)%.png%?v=(%w+)")
+					if iconId then
+						image = "http://www.roblox.com/Thumbs/Asset.ashx?jaricon=" .. iconId .. "&v=" .. version
+					end
+					icons[#icons + 1] = { image = image, name = tostring(icon.name or "") }
+				end
+			end
+			entries[#entries + 1] = {
+				userId = p.userId,
+				name = p.Name,
+				headshot = headshotBase .. tostring(p.userId),
+				icons = icons,
+				friend = e.friend == true,
+				incoming = e.incoming == true,
+				outgoing = e.outgoing == true,
+				blocked = e.blocked == true,
+				isLocal = p == player,
+				showNametag = e.showNametag,
+				chatRole = type(e.chatRole) == "string" and e.chatRole or "none",
+				-- the viewer's own settings (such as the client theme), passed through unchanged
+				prefs = (p == player) and (e.prefs or (data and data.prefs)) or nil,
+				friendsOnline = (p == player) and (e.friendsOnline or (data and data.friendsOnline)) or nil,
+			}
+		end
+		cached[player] = entries
+		return entries
+	end
+
+	local actionRemote = Instance.new("RemoteFunction")
+	actionRemote.Name = "JARAction"
+	actionRemote.OnServerInvoke = function(player, action, target, value)
+		-- setpref saves one of the player's own settings to their account; the player is always the invoking one
+		if action == "setpref" then
+			local pref = target
+			if type(pref) ~= "string" or #pref == 0 or #pref > 64 then return nil end
+			if type(value) ~= "boolean" and (type(value) ~= "string" or #value > 200) then return nil end
+			if not allowed(player, "p", 0.25) then return nil end
+			cached[player] = nil
+			local data = post("/game/social/pref", { key = key, actor = player.userId, pref = pref, value = value })
+			if not data or data.ok == false then return nil end
+			return { ok = true }
+		end
+		if type(action) ~= "string" or not validActions[action] then return nil end
+		target = tonumber(target)
+		if not target or target == player.userId then return nil end
+		if not allowed(player, "a", 0.5) then return nil end
+		cached[player] = nil
+		local data = post("/game/social/action", { key = key, actor = player.userId, target = target, action = action })
+		local s = data and data.state
+		if type(s) ~= "table" then return nil end
+		print(("[JAR] bridge action %s by %d on %d"):format(action, player.userId, target))
+		return { friend = s.friend == true, incoming = s.incoming == true, outgoing = s.outgoing == true, blocked = s.blocked == true }
+	end
+
+	BridgePlayers.PlayerRemoving:connect(function(player)
+		cached[player] = nil
+		lastCall["l" .. tostring(player.userId)] = nil
+		lastCall["a" .. tostring(player.userId)] = nil
+		lastCall["p" .. tostring(player.userId)] = nil
+	end)
+
+	local rs = game:GetService("ReplicatedStorage")
+	listRemote.Parent = rs
+	actionRemote.Parent = rs
+
+	-- the client half: the JARPlayerList LocalScript, loaded from RCC's content folder into StarterPlayerScripts
+	local sp = game:GetService("StarterPlayer")
+	local sps = sp:FindFirstChild("StarterPlayerScripts")
+	if not sps then sps = Instance.new("StarterPlayerScripts"); sps.Parent = sp end
+	local ok, objs = pcall(function() return game:GetObjects("rbxasset://jarplayerlist.rbxmx") end)
+	if ok and objs[1] then
+		objs[1].Parent = sps
+		print "[JAR] player list bridge ready, JARPlayerList in StarterPlayerScripts"
+	else
+		print("[JAR] player list bridge ready, but JARPlayerList failed to load: " .. tostring(objs))
+	end
 end)
 
 NetworkServer:Start(_SERVER_PORT)
