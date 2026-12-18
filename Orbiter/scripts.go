@@ -84,40 +84,61 @@ Players.PlayerRemoving:connect(function(player)
 	print("Player " .. player.userId .. " leaving")
 end)
 
--- JAR join verification. The 2016 client picks its own userId and Name, so a modified client could join as anyone, staff included, and act as them wherever the game trusts player.userId (the player list and admin bridges, chat logs, reports). The Site's join script puts a single-use join proof in the player's CharacterAppearance URL, and the Site's /game/verify checks it against the userId, Name and this place. In "enforce" mode (set by the Orbiter's join verify setting) a player who fails is removed, and jarVerifiedOk(player) is false for them, so the player list bridge and admin panel below refuse them; in "log" mode failures are only printed, to try the check out first. Declared before the bridges, so their functions can see jarVerifiedOk
+-- JAR join verification. The 2016 client picks its own userId and Name, so a modified client could join as anyone, staff included, and act as them wherever the game trusts player.userId (the player list and admin bridges, chat logs, reports). The Site's join script puts a single-use join proof in the player's CharacterAppearance URL, and the Site's /game/verify checks it against the userId, Name and this place. jarVerify(player) asks the Site once and remembers the answer, so it gives the same answer whichever code asks first: the admin panel and bridges call it themselves rather than relying on the order PlayerAdded handlers run in. Joining players are also checked from Heartbeat, outside the join handshake. In "enforce" mode (set by the Orbiter's join verify setting) a player the Site refuses is removed, and jarVerifiedOk(player) is false for them; in "log" mode refusals are only printed. Declared before the bridges, so their functions can see it
 local jarVerified = {}
 local jarJoinVerify = "_JOIN_VERIFY"
+local jarVerifyKey = "_GAMESERVER_KEY"
+local jarVerifying = {}
+local jarVerifyQueue = {}
+local VerifyHttp = game:GetService("HttpService")
+
+-- true once the Site has verified the player; false if it refused them, the Site could not be reached (asked again next time), or no key is set
+local function jarVerify(player)
+	if jarVerified[player] ~= nil then return jarVerified[player] end
+	if jarVerifyKey == "" or jarVerifying[player] then return false end
+	jarVerifying[player] = true
+	local appearance = ""
+	pcall(function() appearance = player.CharacterAppearance end)
+	local ok, data = pcall(function()
+		local body = VerifyHttp:JSONEncode({ key = jarVerifyKey, player = player.userId, name = player.Name, place = _PLACE_ID, appearance = appearance })
+		return VerifyHttp:JSONDecode(game:HttpPost(url .. "/game/verify", body, true, "application/json"))
+	end)
+	jarVerifying[player] = nil
+	if ok and type(data) == "table" and data.ok == true then
+		jarVerified[player] = true
+		print("[JAR] verified " .. tostring(player.Name) .. " (" .. tostring(player.userId) .. ")")
+		return true
+	end
+	if not ok or type(data) ~= "table" then
+		print("[JAR] could not reach the Site to verify " .. tostring(player.Name) .. ": " .. tostring(data))
+		return false
+	end
+	jarVerified[player] = false
+	print("[JAR] the Site refused " .. tostring(player.Name) .. " (" .. tostring(player.userId) .. ") at join verification")
+	if jarJoinVerify == "enforce" then
+		pcall(function() player:Kick("JAR could not verify your account. Please join again from the website.") end)
+	end
+	return false
+end
+
 local function jarVerifiedOk(player)
 	if jarJoinVerify ~= "enforce" then return true end
-	return jarVerified[player] == true
+	return jarVerify(player)
 end
-pcall(function()
-	local key = "_GAMESERVER_KEY"
-	local VerifyHttp = game:GetService("HttpService")
-	local function verify(player)
-		if key == "" then
-			print "[JAR] join verification off: no gameserver key is set"
-			return
-		end
-		local appearance = ""
-		pcall(function() appearance = player.CharacterAppearance end)
-		local ok, data = pcall(function()
-			local body = VerifyHttp:JSONEncode({ key = key, player = player.userId, name = player.Name, place = _PLACE_ID, appearance = appearance })
-			return VerifyHttp:JSONDecode(game:HttpPost(url .. "/game/verify", body, true, "application/json"))
-		end)
-		if ok and type(data) == "table" and data.ok == true then
-			jarVerified[player] = true
-			print(("[JAR] verified %s (%d)"):format(player.Name, player.userId))
-			return
-		end
-		print(("[JAR] could not verify %s (%d): %s"):format(player.Name, player.userId, ok and "refused by the Site" or tostring(data)))
-		if jarJoinVerify == "enforce" then
-			pcall(function() player:Kick("JAR could not verify your account. Please join again from the website.") end)
-		end
-	end
-	Players.PlayerAdded:connect(verify)
-	for _, player in ipairs(Players:GetPlayers()) do verify(player) end
-	Players.PlayerRemoving:connect(function(player) jarVerified[player] = nil end)
+
+if jarVerifyKey == "" then print "[JAR] join verification off: no gameserver key is set" end
+Players.PlayerAdded:connect(function(player)
+	jarVerifyQueue[#jarVerifyQueue + 1] = player
+end)
+for _, player in ipairs(Players:GetPlayers()) do jarVerifyQueue[#jarVerifyQueue + 1] = player end
+-- one player per heartbeat, so a slow Site holds up a single frame at a time
+RunService.Heartbeat:connect(function()
+	local player = table.remove(jarVerifyQueue, 1)
+	if player and player.Parent then pcall(jarVerify, player) end
+end)
+Players.PlayerRemoving:connect(function(player)
+	jarVerified[player] = nil
+	jarVerifying[player] = nil
 end)
 
 -- JAR player list bridge: the server half of the custom player list. Two RemoteFunctions in ReplicatedStorage answer the JARPlayerList LocalScript from the Site's /game/social routes. The acting player always comes from the invoking Player, never from what the client sends, and the shared key stays in this server-only job. wait() never resumes here, so everything runs inside the invoke callbacks.
@@ -914,9 +935,9 @@ local function adminPost(path, payload)
 	return nil
 end
 
--- staff powers need a player the Site has verified at join (jarVerified, from the join verification), even while verification only logs elsewhere: the 2016 client picks its own userId, so without it a modified client could join as the Owner and use their site powers. Until join verification is in this script, jarVerified is nil and the panel stays off
+-- staff powers need a player the Site has verified at join (jarVerify, from the join verification, which asks the Site if it has not yet), even while verification only logs elsewhere: the 2016 client picks its own userId, so without it a modified client could join as the Owner and use their site powers. Without the join verification in this script, jarVerify is nil and the panel stays off
 local function adminVerified(player)
-	return jarVerified ~= nil and jarVerified[player] == true
+	return jarVerify ~= nil and jarVerify(player) == true
 end
 
 -- asks the Site which commands a player's role allows; most players get none and so no panel
