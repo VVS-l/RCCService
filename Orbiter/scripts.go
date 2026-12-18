@@ -203,7 +203,7 @@ pcall(function()
 		local players = BridgePlayers:GetPlayers()
 		local others = {}
 		for i, p in ipairs(players) do others[i] = p.userId end
-		local data = post("/game/social/relations", { key = key, viewer = player.userId, others = others })
+		local data = post("/game/social/relations", { key = key, viewer = player.userId, others = others, place = _PLACE_ID })
 		-- when the Site cannot answer (a deploy restarting it), keep the last list rather than one with no icons, so the client keeps showing them
 		if not data or type(data.players) ~= "table" then return cached[player] end
 		local info = data.players
@@ -237,6 +237,8 @@ pcall(function()
 				-- the viewer's own settings (such as the client theme), passed through unchanged
 				prefs = (p == player) and (e.prefs or (data and data.prefs)) or nil,
 				friendsOnline = (p == player) and (e.friendsOnline or (data and data.friendsOnline)) or nil,
+				-- what this game's owner lets JAR draw over the game (nametags, role icons, the player list, friend toasts, chat extras), from the game's In-game settings on the Site
+				game = (p == player) and type(e.game) == "table" and e.game or nil,
 			}
 		end
 		cached[player] = entries
