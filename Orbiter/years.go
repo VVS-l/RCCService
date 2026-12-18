@@ -34,10 +34,10 @@ func saveContentFile(dir, name string, body []byte) error {
 	return nil
 }
 
-// downloadYears fetches the CoreGUI year packages from the Site's /game/years.rbxmx and saves them into RCC's content folder.
+// downloadYears fetches the CoreGUI year packages from the Site's /game/years.rbxmx and saves them into the gameserver RCC's content folder (RCC_HOST_EXE's when set).
 // Like places (see downloadPlace), the 2016 RCC does not load a model from an http:// address in the host script, though it loads rbxasset:// files from its own content folder at once.
 func (o *orbiter) downloadYears() error {
-	exe, err := findRCCExe()
+	exe, err := hostRCCExe(o.cfg.HostExe)
 	if err != nil {
 		return err
 	}

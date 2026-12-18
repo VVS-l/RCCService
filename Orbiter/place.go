@@ -17,9 +17,9 @@ const (
 	placesFolder = "places-hosted"
 )
 
-// placeContentDir is the folder in RCC's content folder that holds downloaded places
-func placeContentDir() (string, error) {
-	exe, err := findRCCExe()
+// placeContentDir is the folder in the gameserver RCC's content folder that holds downloaded places
+func placeContentDir(hostExe string) (string, error) {
+	exe, err := hostRCCExe(hostExe)
 	if err != nil {
 		return "", err
 	}
@@ -30,7 +30,7 @@ func placeContentDir() (string, error) {
 // downloadPlace fetches a place file from the Site's /game/{id} route, which gives it out with the key, and saves it into RCC's content folder. It returns the rbxasset:// address to load it from.
 // The 2016 RCC refuses to game:Load a place from an http:// address (it fails with a curl "bad URL" error before sending anything), though it loads rbxasset:// files from its own content folder.
 func (o *orbiter) downloadPlace(id int) (string, error) {
-	dir, err := placeContentDir()
+	dir, err := placeContentDir(o.cfg.HostExe)
 	if err != nil {
 		return "", err
 	}

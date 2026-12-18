@@ -677,8 +677,17 @@ func (p *pool) run(i *rccInstance) {
 
 // exeFor resolves the RCCService.exe for a job kind. Host jobs use the configured host exe when set, so gameservers can run a version-matched build, while render jobs always use the default exe.
 func (p *pool) exeFor(kind string) (string, error) {
-	if kind == "host" && p.hostExe != "" {
-		return resolveRCCExe(p.hostExe)
+	if kind == "host" {
+		return hostRCCExe(p.hostExe)
+	}
+
+	return findRCCExe()
+}
+
+// hostRCCExe resolves the RCCService.exe that gameservers run: hostExe (RCC_HOST_EXE) when set, else the default exe. Files a host script loads as rbxasset:// (places, the CoreGUI year packages) go in this exe's content folder.
+func hostRCCExe(hostExe string) (string, error) {
+	if hostExe != "" {
+		return resolveRCCExe(hostExe)
 	}
 
 	return findRCCExe()
