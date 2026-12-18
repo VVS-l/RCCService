@@ -115,6 +115,11 @@ func (o *orbiter) composeHostScript(id int) (string, error) {
 		}
 	}
 
+	// the CoreGUI year packages, refreshed from the Site for every new server so a new year needs no Orbiter change
+	if err := o.downloadYears(); err != nil {
+		Log(c.InYellow(fmt.Sprintf("[compose] %d - could not copy the CoreGUI year packages locally: %s", id, err.Error())))
+	}
+
 	script := hostScriptFor(cfg, string(serve), id)
 
 	Log(c.InBlue(fmt.Sprintf("[compose] %d - host script ready (%d chars)", id, len(script))))
