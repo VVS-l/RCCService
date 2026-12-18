@@ -188,7 +188,9 @@ pcall(function()
 		local others = {}
 		for i, p in ipairs(players) do others[i] = p.userId end
 		local data = post("/game/social/relations", { key = key, viewer = player.userId, others = others })
-		local info = (data and type(data.players) == "table") and data.players or {}
+		-- when the Site cannot answer (a deploy restarting it), keep the last list rather than one with no icons, so the client keeps showing them
+		if not data or type(data.players) ~= "table" then return cached[player] end
+		local info = data.players
 		local entries = {}
 		for _, p in ipairs(players) do
 			local e = info[tostring(p.userId)] or {}
@@ -526,7 +528,7 @@ for _, container in ipairs({ workspace, game:GetService("ReplicatedStorage"), ga
 end
 
 -- JAR's own remotes. Whatever exists by these names now is the real one. A copy added later is a client trying to stand in for it (possible with FilteringEnabled off) and is removed, and a renamed one gets its name back
-local sealProtected = { JARList = true, JARAction = true, JARFilteredChat = true, JARAdmin = true }
+local sealProtected = { JARList = true, JARAction = true, JARFilteredChat = true, JARAdmin = true, JARYearPackages = true }
 local sealGenuine = setmetatable({}, { __mode = "k" })
 local function protectIn(container)
 	if not container then return end
@@ -1557,6 +1559,17 @@ end)
 
 ScriptContext:SetTimeout(10)
 ScriptContext.ScriptsDisabled = false
+
+-- CoreGUI years: each year's own in-game interface, as ModuleScripts the client's CoreScripts run in place of the 2016 one (the client's Modules/JARYearGui). They come from the Site, so a new year needs no client build, and the server compiles them, because the 0.271 client has no Lua compiler. RobloxReplicatedStorage keeps them out of game scripts' reach. Without them the client recolours its 2016 interface instead
+pcall(function()
+	local holder = game:GetService("RobloxReplicatedStorage")
+	local objs = game:GetObjects(url .. "/game/years.rbxmx")
+	if objs and objs[1] then
+		objs[1].Name = "JARYearPackages"
+		objs[1].Parent = holder
+		print "[JAR] CoreGUI year packages loaded"
+	end
+end)
 
 -- Seal: protect JAR's remotes now that all of them exist
 sealProtectRemotes()
