@@ -141,6 +141,22 @@ Players.PlayerRemoving:connect(function(player)
 	jarVerifying[player] = nil
 end)
 
+-- JAR playtime rewards: once a minute the host tells the Site which players in this server the Site verified at join, and the Site pays Jux for every 15 minutes of play, up to a daily most. Players whose join was not verified are never sent, and the Site checks each one again against a verified join to this place, so a modified client cannot earn as anyone else. Runs from Heartbeat, as wait() never resumes here
+local jarPlaytimeAt = os.time()
+RunService.Heartbeat:connect(function()
+	if jarVerifyKey == "" or os.time() - jarPlaytimeAt < 60 then return end
+	jarPlaytimeAt = os.time()
+	local ids = {}
+	for _, player in ipairs(Players:GetPlayers()) do
+		if jarVerified[player] == true then ids[#ids + 1] = player.userId end
+	end
+	if #ids == 0 then return end
+	local ok, res = pcall(function()
+		return game:HttpPost(url .. "/game/playtime", VerifyHttp:JSONEncode({ key = jarVerifyKey, place = _PLACE_ID, players = ids }), true, "application/json")
+	end)
+	if not ok then print("[JAR] playtime report failed: " .. tostring(res)) end
+end)
+
 -- JAR player list bridge: the server half of the custom player list. Two RemoteFunctions in ReplicatedStorage answer the JARPlayerList LocalScript from the Site's /game/social routes. The acting player always comes from the invoking Player, never from what the client sends, and the shared key stays in this server-only job. wait() never resumes here, so everything runs inside the invoke callbacks.
 pcall(function()
 	local key = "_GAMESERVER_KEY"
