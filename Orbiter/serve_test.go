@@ -21,6 +21,8 @@ var hostPlaceholders = []string{
 	"_HOSTPING_URL",
 	"_ABUSE_REPORT_URL",
 	"_CHATLOG_URL",
+	"_GAMESERVER_KEY",
+	"_JOIN_VERIFY",
 }
 
 func TestComposeHostScriptFailsWhenTheSiteDoes(t *testing.T) {
@@ -137,5 +139,19 @@ func TestHostScriptUsesTheLoopbackHostping(t *testing.T) {
 		Domain: "mercs.dev",
 	}, serveLoadscript, 42); !strings.Contains(script, "http://127.0.0.1:64990/hostping/42") {
 		t.Errorf("host script does not report to the loopback hostping route")
+	}
+}
+
+func TestHostScriptCarriesTheJoinVerification(t *testing.T) {
+	script := hostScriptFor(config{
+		Domain: "mercs.dev",
+		GameserverKey: "0123456789abcdef0123",
+		JoinVerify: joinVerifyEnforce,
+	}, serveLoadscript, 42)
+
+	for _, want := range []string{`local key = "0123456789abcdef0123"`, `local jarJoinVerify = "enforce"`, `place = 42`, `url .. "/game/verify"`} {
+		if !strings.Contains(script, want) {
+			t.Errorf("host script is missing %s", want)
+		}
 	}
 }
