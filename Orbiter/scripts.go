@@ -755,14 +755,18 @@ local function adminPost(path, payload)
 	return nil
 end
 
+-- staff powers need a player the Site has verified at join (jarVerified, from the join verification), even while verification only logs elsewhere: the 2016 client picks its own userId, so without it a modified client could join as the Owner and use their site powers. Until join verification is in this script, jarVerified is nil and the panel stays off
+local function adminVerified(player)
+	return jarVerified ~= nil and jarVerified[player] == true
+end
+
 -- asks the Site which commands a player's role allows; most players get none and so no panel
 local function adminLoadStaff(player)
-	-- staff powers only for a player the Site has verified (see the join verification near the top)
-	if not jarVerifiedOk(player) then
+	adminLastLoad[player.userId] = os.time()
+	if not adminVerified(player) then
 		jarStaff[player.userId] = nil
 		return
 	end
-	adminLastLoad[player.userId] = os.time()
 	local result = adminPost("/game/admin/staff", { player = player.userId })
 	if not result or type(result.commands) ~= "table" or #result.commands == 0 then
 		jarStaff[player.userId] = nil
@@ -953,7 +957,7 @@ local adminArgKeys = { reason = 300, duration = 20, text = 200, username = 40 }
 -- runs one command for a staff member, from the panel or chat
 local function adminRun(actor, name, targetSpec, rawArgs)
 	local staff = jarStaff[actor.userId]
-	if not staff then return { ok = false, message = "Only staff can use admin commands" } end
+	if not staff or not adminVerified(actor) then return { ok = false, message = "Only staff can use admin commands" } end
 	if type(name) ~= "string" or not staff.commands[name] then
 		return { ok = false, message = "Your role cannot use that command" }
 	end
@@ -1017,10 +1021,10 @@ local function adminRun(actor, name, targetSpec, rawArgs)
 end
 
 adminRemote.OnServerInvoke = function(player, action, name, targets, args)
-	if not jarVerifiedOk(player) then return nil end
+	if not adminVerified(player) then return nil end
 	if action == "whoami" then
 		local staff = jarStaff[player.userId]
-		if not staff and os.time() - (adminLastLoad[player.userId] or 0) >= 20 then
+		if not staff and os.time() - (adminLastLoad[player.userId] or 0) >= 5 then
 			adminLoadStaff(player)
 			staff = jarStaff[player.userId]
 		end
@@ -1048,8 +1052,7 @@ end
 
 -- chat commands (the chat filter calls this first, so commands are never shown to other players): ";kick name reason", ";ban name 1d reason", ";speed me 50", ";announce text", ";unban name", ";admin"
 adminChatCommand = function(player, message)
-	if not jarVerifiedOk(player) then return false end
-	if string.sub(message, 1, 1) ~= ";" or not jarStaff[player.userId] then return false end
+	if string.sub(message, 1, 1) ~= ";" or not jarStaff[player.userId] or not adminVerified(player) then return false end
 	local words = {}
 	for word in string.gmatch(string.sub(message, 2), "%S+") do table.insert(words, word) end
 	local name = string.lower(words[1] or "")
