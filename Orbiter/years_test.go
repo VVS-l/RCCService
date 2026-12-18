@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -38,5 +39,20 @@ func TestHostRCCExePrefersTheHostExe(t *testing.T) {
 	got, err := hostRCCExe(hostExe)
 	if err != nil || got != hostExe {
 		t.Fatalf("hostRCCExe = %q, %v, want %q", got, err, hostExe)
+	}
+}
+
+func TestHostScriptRunsTheYearsAsAGameScript(t *testing.T) {
+	for _, want := range []string{
+		`game:GetObjects("rbxasset://jaryears.rbxmx")`,
+		`runner.Name = "JARYearRunner"`,
+		`runner.Parent = sps`,
+	} {
+		if !strings.Contains(rccHostScript, want) {
+			t.Errorf("host script is missing %q", want)
+		}
+	}
+	if strings.Contains(rccHostScript, "JARYearPackages") {
+		t.Error("host script still puts the years into RobloxReplicatedStorage")
 	}
 }
