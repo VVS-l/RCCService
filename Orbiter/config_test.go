@@ -45,6 +45,10 @@ func TestLoadConfigAcceptsMinimalEnv(t *testing.T) {
 	if cfg.MapOverride {
 		t.Errorf("RCC_MAP_LOCATION unset should not override the map")
 	}
+
+	if cfg.JoinVerify != joinVerifyLog || cfg.GameserverKey != "" {
+		t.Errorf("JoinVerify, GameserverKey = %q, %q, want log and empty", cfg.JoinVerify, cfg.GameserverKey)
+	}
 }
 
 func TestLoadConfigErrorNamesTheVariable(t *testing.T) {
@@ -105,6 +109,15 @@ func TestLoadConfigRejects(t *testing.T) {
 		},
 		"negative expiration": func(m map[string]string) {
 			m["HOST_EXPIRATION"] = "-1"
+		},
+		"short gameserver key": func(m map[string]string) {
+			m["GAMESERVER_KEY"] = "short"
+		},
+		"gameserver key that ends the Lua string": func(m map[string]string) {
+			m["GAMESERVER_KEY"] = `0123456789abcdef" .. x .. "`
+		},
+		"unknown join verify mode": func(m map[string]string) {
+			m["JOIN_VERIFY"] = "kick"
 		},
 		"unknown spawn mode": func(m map[string]string) {
 			m["RCC_SPAWN"] = "fork"

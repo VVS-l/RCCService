@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -24,6 +25,8 @@ type config struct {
 	RCCSpawn string // modeDirect or modeDetached
 	HostExe string // RCC_HOST_EXE: optional RCCService.exe for host (gameserver) jobs; render jobs use the default exe
 	LoopbackHost string // RCC_LOOPBACK_HOST: host for the Orbiter's loopback callbacks in host scripts (default 127.0.0.1); set to a client-trusted name that resolves to loopback for engines that trust-check URLs
+	GameserverKey string // GAMESERVER_KEY: the Site's game-server bridge key, which host scripts send with their calls to the Site's /game routes; empty turns those calls off
+	JoinVerify string // JOIN_VERIFY: joinVerifyLog (default) only reports players the Site cannot verify, joinVerifyEnforce removes them and keeps them out of the bridges
 }
 
 const (
@@ -33,8 +36,14 @@ const (
 	modeDirect = "direct" // the RCC instance is a child process of the Orbiter
 	modeDetached = "detached" // launched like a manual start and tracked by pid (Windows)
 
+	joinVerifyLog = "log" // report unverified players, but let them stay
+	joinVerifyEnforce = "enforce" // kick unverified players, and only verified ones may use the bridges
+
 	minKeyLength = 16
 )
+
+// reGameserverKey is what a gameserver key may hold. It is written into a Lua string in the host script, so anything that could end that string is refused
+var reGameserverKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // placeholderKeys are the example values from the env files. A key equal to one is refused
 var placeholderKeys = []string{"password", "change-me-to-a-long-random-key", "replace-me-with-a-long-random-key"}
@@ -150,6 +159,26 @@ func loadConfig(lookup func(string) (string, bool)) (config, error) {
 	cfg.LoopbackHost = get("RCC_LOOPBACK_HOST")
 	if cfg.LoopbackHost == "" {
 		cfg.LoopbackHost = "127.0.0.1"
+	}
+
+	cfg.GameserverKey = get("GAMESERVER_KEY")
+
+	switch {
+	case cfg.GameserverKey == "":
+	case len(cfg.GameserverKey) < minKeyLength || isPlaceholderKey(cfg.GameserverKey):
+		return cfg, fmt.Errorf("GAMESERVER_KEY must be at least %d characters and not an example value (generate one with `openssl rand -hex 32`)", minKeyLength)
+	case !reGameserverKey.MatchString(cfg.GameserverKey):
+		return cfg, errors.New("GAMESERVER_KEY may only hold letters, digits, _ and -")
+	}
+
+	cfg.JoinVerify = get("JOIN_VERIFY")
+
+	switch cfg.JoinVerify {
+	case "":
+		cfg.JoinVerify = joinVerifyLog
+	case joinVerifyLog, joinVerifyEnforce:
+	default:
+		return cfg, errors.New("JOIN_VERIFY must be log or enforce")
 	}
 
 	if err != nil {

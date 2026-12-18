@@ -84,6 +84,42 @@ Players.PlayerRemoving:connect(function(player)
 	print("Player " .. player.userId .. " leaving")
 end)
 
+-- JAR join verification. The 2016 client picks its own userId and Name, so a modified client could join as anyone, staff included, and act as them wherever the game trusts player.userId (the player list and admin bridges, chat logs, reports). The Site's join script puts a single-use join proof in the player's CharacterAppearance URL, and the Site's /game/verify checks it against the userId, Name and this place. In "enforce" mode (set by the Orbiter's join verify setting) a player who fails is removed, and jarVerifiedOk(player) is false for them, so the player list bridge and admin panel below refuse them; in "log" mode failures are only printed, to try the check out first. Declared before the bridges, so their functions can see jarVerifiedOk
+local jarVerified = {}
+local jarJoinVerify = "_JOIN_VERIFY"
+local function jarVerifiedOk(player)
+	if jarJoinVerify ~= "enforce" then return true end
+	return jarVerified[player] == true
+end
+pcall(function()
+	local key = "_GAMESERVER_KEY"
+	local VerifyHttp = game:GetService("HttpService")
+	local function verify(player)
+		if key == "" then
+			print "[JAR] join verification off: no gameserver key is set"
+			return
+		end
+		local appearance = ""
+		pcall(function() appearance = player.CharacterAppearance end)
+		local ok, data = pcall(function()
+			local body = VerifyHttp:JSONEncode({ key = key, player = player.userId, name = player.Name, place = _PLACE_ID, appearance = appearance })
+			return VerifyHttp:JSONDecode(game:HttpPost(url .. "/game/verify", body, true, "application/json"))
+		end)
+		if ok and type(data) == "table" and data.ok == true then
+			jarVerified[player] = true
+			print(("[JAR] verified %s (%d)"):format(player.Name, player.userId))
+			return
+		end
+		print(("[JAR] could not verify %s (%d): %s"):format(player.Name, player.userId, ok and "refused by the Site" or tostring(data)))
+		if jarJoinVerify == "enforce" then
+			pcall(function() player:Kick("JAR could not verify your account. Please join again from the website.") end)
+		end
+	end
+	Players.PlayerAdded:connect(verify)
+	for _, player in ipairs(Players:GetPlayers()) do verify(player) end
+	Players.PlayerRemoving:connect(function(player) jarVerified[player] = nil end)
+end)
+
 -- JAR player list bridge: the server half of the custom player list. Two RemoteFunctions in ReplicatedStorage answer the JARPlayerList LocalScript from the Site's /game/social routes. The acting player always comes from the invoking Player, never from what the client sends, and the shared key stays in this server-only job. wait() never resumes here, so everything runs inside the invoke callbacks.
 pcall(function()
 	local key = "_GAMESERVER_KEY"
@@ -125,6 +161,7 @@ pcall(function()
 	local listRemote = Instance.new("RemoteFunction")
 	listRemote.Name = "JARList"
 	listRemote.OnServerInvoke = function(player)
+		if not jarVerifiedOk(player) then return nil end
 		if cached[player] and not allowed(player, "l", 1) then return cached[player] end
 		local players = BridgePlayers:GetPlayers()
 		local others = {}
@@ -170,6 +207,7 @@ pcall(function()
 	local actionRemote = Instance.new("RemoteFunction")
 	actionRemote.Name = "JARAction"
 	actionRemote.OnServerInvoke = function(player, action, target, value)
+		if not jarVerifiedOk(player) then return nil end
 		-- setpref saves one of the player's own settings to their account; the player is always the invoking one
 		if action == "setpref" then
 			local pref = target
