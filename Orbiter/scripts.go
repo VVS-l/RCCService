@@ -392,8 +392,22 @@ end
 
 -- movement. Every quarter second the server compares where each character is with where it was. Too fast for its WalkSpeed for 3 seconds, or in the air with nothing holding it up for 4, and the character is put back where it last stood legitimately. Repeat it and the player is kicked
 local SAMPLE = 0.25
+-- a gap longer than this between two samples means the server itself stalled (a slow Site call, a script timeout). The character moved on in the meantime, so that stretch is not judged and the next sample starts afresh, rather than a single long gap counting as seconds in the air or a burst of speed
+local STALL = 1
 local moveState = {}
 local downRay = Vector3.new(0, -9, 0)
+-- the ground check looks down from the centre of the character and from four points around it, so a player standing with one foot on a ledge, a railing, or the edge of a roof is still standing on something
+local footOffsets = {
+	Vector3.new(0, 0, 0), Vector3.new(1.4, 0, 0), Vector3.new(-1.4, 0, 0), Vector3.new(0, 0, 1.4), Vector3.new(0, 0, -1.4),
+}
+
+local function groundUnder(character, pos)
+	for _, offset in ipairs(footOffsets) do
+		local hit = workspace:FindPartOnRay(Ray.new(pos + offset, downRay), character)
+		if hit then return hit end
+	end
+	return nil
+end
 
 local function rootOf(character)
 	return character and (character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Torso"))
@@ -445,6 +459,10 @@ local function checkMovement(player, now)
 	if dt < SAMPLE then return end
 	local pos = root.Position
 	state.at = now
+	if dt > STALL then
+		state.pos, state.airTime = pos, 0
+		return
+	end
 	local seated = humanoid.Sit or humanoid.PlatformStand or root.Anchored
 	if sealExempt(player) or seated or hasServerMover(character) then
 		state.pos, state.lastGood, state.speedStrikes, state.airTime = pos, pos, 0, 0
@@ -471,7 +489,7 @@ local function checkMovement(player, now)
 	end
 
 	-- flying: nothing under the character and not falling
-	local ground = workspace:FindPartOnRay(Ray.new(pos, downRay), character)
+	local ground = groundUnder(character, pos)
 	local falling = (pos.Y - state.pos.Y) / dt < -2
 	local climbing = false
 	pcall(function() climbing = humanoid:GetState() == Enum.HumanoidStateType.Climbing end)
