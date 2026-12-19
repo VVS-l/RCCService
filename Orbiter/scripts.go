@@ -137,6 +137,13 @@ RunService.Heartbeat:connect(function()
 	if player and player.Parent then pcall(jarVerify, player) end
 end)
 Players.PlayerRemoving:connect(function(player)
+	-- tell the Site the player left, so their profile stops saying In Game straight away rather than when their client's last check-in goes stale. Only players the Site verified at join are reported, so a modified client cannot clear someone else's presence. Done here, before the verification is forgotten
+	if jarVerified[player] == true then
+		local ok, res = pcall(function()
+			return game:HttpPost(url .. "/game/left", VerifyHttp:JSONEncode({ key = jarVerifyKey, place = _PLACE_ID, player = player.userId }), true, "application/json")
+		end)
+		if not ok then print("[JAR] leave report failed: " .. tostring(res)) end
+	end
 	jarVerified[player] = nil
 	jarVerifying[player] = nil
 end)
