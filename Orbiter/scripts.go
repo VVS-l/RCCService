@@ -58,6 +58,19 @@ pcall(function() ScriptInformationProvider = game:GetService("ScriptInformationP
 pcall(function() ContentProvider:SetBaseUrl(url .. "/") end)
 pcall(function() game:GetService("BadgeService"):SetPlaceId(_PLACE_ID) end)
 pcall(function() game:GetService("BadgeService"):SetIsBadgeLegalUrl("") end)
+-- game badges: the Site's /game/badge routes award them to players it verified in this game, and answer whether a player has one and whether one can be awarded. The engine fills in each "%d", so the shared key goes in the URL only when it needs no escaping (a "%" in it would break the template)
+do
+	local badgeKey = "_GAMESERVER_KEY"
+	if badgeKey ~= "" and badgeKey:match("^[%w%-_%.~]+$") then
+		local BadgeService = game:GetService("BadgeService")
+		local q = "?key=" .. badgeKey
+		pcall(function() BadgeService:SetAwardBadgeUrl(url .. "/game/badge/award" .. q .. "&UserID=%d&BadgeID=%d&PlaceID=%d") end)
+		pcall(function() BadgeService:SetHasBadgeUrl(url .. "/game/badge/has" .. q .. "&UserID=%d&BadgeID=%d") end)
+		pcall(function() BadgeService:SetIsBadgeDisabledUrl(url .. "/game/badge/disabled" .. q .. "&BadgeID=%d&PlaceID=%d") end)
+	else
+		print "[JAR] game badges off: no gameserver key is set, or it has characters a URL would need escaped"
+	end
+end
 pcall(function() InsertService:SetBaseSetsUrl(url .. "/Game/Tools/InsertAsset.ashx?nsets=10&type=base") end)
 pcall(function() InsertService:SetUserSetsUrl(url .. "/Game/Tools/InsertAsset.ashx?nsets=20&type=user&userid=%d") end)
 pcall(function() InsertService:SetCollectionUrl(url .. "/Game/Tools/InsertAsset.ashx?sid=%d") end)
