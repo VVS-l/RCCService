@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/draw"
 	"io"
 	"net/http"
 	"strings"
@@ -41,8 +42,72 @@ var (
 	errBadCallback = errors.New("bad callback body")
 )
 
-// compressImage decodes a base64 image and scales it to a PNG, resolution pixels square
-func compressImage(b64 string, resolution int, compressed *bytes.Buffer) error {
+// An item render whose subject fills less than this share of the frame, or sits off-centre by more than the margin, is reframed around it
+const (
+	frameFill   = 0.75
+	frameMargin = 0.06
+	framePad    = 0.05
+)
+
+// opaqueBounds is the smallest rectangle holding every pixel that isn't fully transparent, or an empty rectangle when there is none
+func opaqueBounds(img image.Image) image.Rectangle {
+	b := img.Bounds()
+	found := image.Rectangle{}
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if _, _, _, a := img.At(x, y).RGBA(); a == 0 {
+				continue
+			}
+			p := image.Rect(x, y, x+1, y+1)
+			if found.Empty() {
+				found = p
+			} else {
+				found = found.Union(p)
+			}
+		}
+	}
+	return found
+}
+
+// frameSubject centres an item render on what it shows. The 2016 ThumbnailGenerator frames some items by bounds that are bigger than what it draws (an effect's emitter, for one), leaving a small item off in a corner. Renders that already fill their frame, and blank ones, are returned as they are.
+func frameSubject(img image.Image) image.Image {
+	b := img.Bounds()
+	subject := opaqueBounds(img)
+	if subject.Empty() {
+		return img
+	}
+
+	w, h := float64(b.Dx()), float64(b.Dy())
+	sw, sh := float64(subject.Dx()), float64(subject.Dy())
+	cx := float64(subject.Min.X+subject.Max.X)/2 - float64(b.Min.X)
+	cy := float64(subject.Min.Y+subject.Max.Y)/2 - float64(b.Min.Y)
+	fills := sw >= w*frameFill || sh >= h*frameFill
+	centred := abs(cx-w/2) <= w*frameMargin && abs(cy-h/2) <= h*frameMargin
+	if fills && centred {
+		return img
+	}
+
+	// a square around the subject with a little room, on a transparent canvas so it can reach past the image's edges
+	side := int(max(sw, sh) * (1 + 2*framePad))
+	side = max(side, 1)
+	canvas := image.NewNRGBA(image.Rect(0, 0, side, side))
+	from := image.Pt(
+		(subject.Min.X+subject.Max.X)/2-side/2,
+		(subject.Min.Y+subject.Max.Y)/2-side/2,
+	)
+	draw.Draw(canvas, canvas.Bounds(), img, from, draw.Src)
+	return canvas
+}
+
+func abs(f float64) float64 {
+	if f < 0 {
+		return -f
+	}
+	return f
+}
+
+// compressImage decodes a base64 image and scales it to a PNG, resolution pixels square. With frame set, the image is first reframed around what it shows (see frameSubject).
+func compressImage(b64 string, resolution int, frame bool, compressed *bytes.Buffer) error {
 	data, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
 		return fmt.Errorf("failed to decode base64 of image: %w", err)
@@ -60,6 +125,10 @@ func compressImage(b64 string, resolution int, compressed *bytes.Buffer) error {
 	srcimg, err := imaging.Decode(bytes.NewReader(data))
 	if err != nil {
 		return fmt.Errorf("failed to decode image from data: %w", err)
+	}
+
+	if frame {
+		srcimg = frameSubject(srcimg)
 	}
 
 	// Lanczos my beloved 💖 (change it to something faster idc)
@@ -81,12 +150,13 @@ func compressRenderImages(bodyB64 string, headB64 *string) (body, head []byte, e
 
 	// the two are compressed concurrently into their own buffers, so their order can't mix
 	wg.Go(func() {
-		bodyErr = compressImage(bodyB64, bodyResolution, &bodyBuf)
+		// only item renders are reframed: an avatar render (the one with a head image) is framed on purpose
+		bodyErr = compressImage(bodyB64, bodyResolution, headB64 == nil, &bodyBuf)
 	})
 
 	if headB64 != nil {
 		wg.Go(func() {
-			headErr = compressImage(*headB64, headResolution, &headBuf)
+			headErr = compressImage(*headB64, headResolution, false, &headBuf)
 		})
 	}
 
