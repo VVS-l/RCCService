@@ -587,7 +587,7 @@ end
 -- CoreGui windows the stock 2016 client makes that older JAR clients do not list as known: the VR panels (Modules/VR/Panel3D) are SurfaceGuis named after the panel, and some are made even outside VR
 local sealStockGuis = {
 	Backpack = true, Dialog = true, Healthbar = true, Keyboard = true, NotificationDetails = true,
-	Notifications = true, RecenterCountdown = true, SettingsMenu = true, UserGui = true,
+	Notifications = true, RecenterCountdown = true, SettingsMenu = true, Topbar3D = true, UserGui = true,
 }
 local sealProtected = { JARList = true, JARAction = true, JARFilteredChat = true, JARAdmin = true }
 local sealGenuine = setmetatable({}, { __mode = "k" })
