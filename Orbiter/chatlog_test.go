@@ -115,3 +115,17 @@ func TestHostScriptSendsChatToTheOrbiter(t *testing.T) {
 		t.Errorf("host script does not send chat to the loopback route")
 	}
 }
+
+// RCC's JSONEncode fails on anything but ASCII, so chat has to be written without it, or an emoji hides the message and loses the batch
+func TestHostScriptSendsChatWithoutJSONEncode(t *testing.T) {
+	script := hostScriptFor(config{Domain: "mercs.dev"}, serveLoadscript, 42)
+
+	for _, bad := range []string{`JSONEncode({ text = message`, `messages = batch })`} {
+		if strings.Contains(script, bad) {
+			t.Errorf("host script passes chat text to JSONEncode: %s", bad)
+		}
+	}
+	if !strings.Contains(script, `jsonText(message)`) {
+		t.Errorf("host script does not write chat text with jsonText")
+	}
+}

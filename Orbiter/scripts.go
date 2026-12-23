@@ -865,12 +865,24 @@ pcall(function() chatJobId = game.JobId end)
 local chatBuffer = {}
 local lastChatFlush = os.time()
 
+-- JSONEncode refuses any text that is not plain ASCII, so one emoji or accented letter would lose a whole batch or get a message hidden. Text players typed is written as a JSON string here instead, with its UTF-8 left as it is
+local function jsonText(text)
+	return '"' .. string.gsub(text, '[%c%z"\\]', function(c) return string.format("\\u%04x", string.byte(c)) end) .. '"'
+end
+
 local function flushChat()
 	if #chatBuffer == 0 then return end
 	local batch = chatBuffer
 	chatBuffer = {}
 	lastChatFlush = os.time()
-	local encoded, body = pcall(function() return HttpService:JSONEncode({ jobId = chatJobId, messages = batch }) end)
+	local encoded, body = pcall(function()
+		local lines = {}
+		for i, line in ipairs(batch) do
+			local to = line.to and string.format(',"to":%d', line.to) or ""
+			lines[i] = string.format('{"user":%d,"time":%d', line.user, line.time) .. to .. ',"text":' .. jsonText(line.text) .. "}"
+		end
+		return '{"jobId":' .. jsonText(chatJobId) .. ',"messages":[' .. table.concat(lines, ",") .. "]}"
+	end)
 	if not encoded then
 		print("[Orbiter][RCC]: failed to encode chat: " .. tostring(body))
 		return
@@ -915,7 +927,7 @@ end
 
 local function filterChat(player, message)
 	local ok, filtered = pcall(function()
-		local body = HttpService:JSONEncode({ text = message, userId = player.userId })
+		local body = '{"text":' .. jsonText(message) .. string.format(',"userId":%d}', player.userId)
 		local response = HttpService:JSONDecode(game:HttpPost(url .. "/moderation/filtertext", body, true, "application/json"))
 		return response.data.white
 	end)
@@ -942,7 +954,12 @@ local function passOnChat(chatType, player, message, target)
 		if count > 40 then guardKick(player, "chat spam") end
 		return
 	end
-	if #message > 200 then message = message:sub(1, 200) end
+	if #message > 200 then
+		-- never cut through the middle of a character: bytes 128 to 191 carry on the one before
+		local cut = 200
+		while cut > 0 and (message:byte(cut + 1) or 0) >= 128 and message:byte(cut + 1) < 192 do cut = cut - 1 end
+		message = message:sub(1, cut)
+	end
 	local filtered = filterChat(player, message)
 	if chatType == "Whisper" and target then
 		fireChat(function() filteredChat:FireClient(player, player, filtered, chatType, target) end)
