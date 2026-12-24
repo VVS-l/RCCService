@@ -56,8 +56,7 @@ pcall(function() Players:SetAbuseReportUrl("_ABUSE_REPORT_URL") end)
 pcall(function() Players:SetChatFilterUrl(url .. "/moderation/filtertext") end)
 pcall(function() ScriptInformationProvider = game:GetService("ScriptInformationProvider"); ScriptInformationProvider:SetAssetUrl(url .. "/asset/") end)
 -- a game that can have R15 characters asks the Site whether each player is R6 or R15. The engine takes the address for that from the first secure base URL it is given, and only trusts the assetgame host; everything else keeps using the one set after it
-local r15 = _R15
-if r15 then pcall(function() ContentProvider:SetBaseUrl("https://assetgame.roblox.com/") end) end
+if _R15 then pcall(function() ContentProvider:SetBaseUrl("https://assetgame.roblox.com/") end) end
 pcall(function() ContentProvider:SetBaseUrl(url .. "/") end)
 pcall(function() game:GetService("BadgeService"):SetPlaceId(_PLACE_ID) end)
 pcall(function() game:GetService("BadgeService"):SetIsBadgeLegalUrl("") end)
@@ -1054,8 +1053,6 @@ Players.PlayerRemoving:connect(function(player)
 end)
 
 NetworkServer:Start(_SERVER_PORT)
--- the Site keeps the avatar type by place, so a game's universe id is its place id
-if r15 then pcall(function() game:SetUniverseId(_PLACE_ID) end) end
 print "[Orbiter][RCC]: network server started"
 _PRESENCE_PING
 
