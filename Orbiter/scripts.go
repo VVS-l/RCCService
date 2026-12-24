@@ -2039,12 +2039,12 @@ pcall(function()
 	local floorWait = 60 -- in seconds, for a client that never answers
 	local held = {}
 
-	-- the same as in the client's half below
+	-- the same as in the client's half below. Ground further down than this counts as none, as the game means the character to fall
 	local function floorBelow(root, character)
 		local ignored = { character }
 		-- what doesn't collide holds nobody up
 		for _ = 1, 10 do
-			local part, at = workspace:FindPartOnRayWithIgnoreList(Ray.new(root.Position, Vector3.new(0, -900, 0)), ignored)
+			local part, at = workspace:FindPartOnRayWithIgnoreList(Ray.new(root.Position, Vector3.new(0, -300, 0)), ignored)
 			if not part then return nil end
 			if part.CanCollide then return at.Y end
 			ignored[#ignored + 1] = part
@@ -2089,8 +2089,9 @@ pcall(function()
 	-- the character is only put on its spawn after CharacterAdded, and a game may move it again, so the ground is looked for until the client is ready
 	RunService.Heartbeat:connect(function()
 		for player, now in pairs(held) do
-			local y = now.root.Parent and floorBelow(now.root, now.character)
-			if not y or tick() - now.since > floorWait then
+			-- whatever goes wrong here, the character is let go
+			local ok, y = pcall(floorBelow, now.root, now.character)
+			if not ok or not y or not now.root.Parent or tick() - now.since > floorWait then
 				letGo(player)
 			elseif now.floor then
 				now.floor.Value = y
@@ -2110,7 +2111,7 @@ local function floorBelow(root, character)
 	local ignored = { character }
 	-- what doesn't collide holds nobody up
 	for _ = 1, 10 do
-		local part, at = workspace:FindPartOnRayWithIgnoreList(Ray.new(root.Position, Vector3.new(0, -900, 0)), ignored)
+		local part, at = workspace:FindPartOnRayWithIgnoreList(Ray.new(root.Position, Vector3.new(0, -300, 0)), ignored)
 		if not part then return nil end
 		if part.CanCollide then return at.Y end
 		ignored[#ignored + 1] = part
