@@ -2033,6 +2033,111 @@ do
 	if not ok then print("[JAR] CoreGUI year packages failed to load: " .. tostring(err)) end
 end
 
+-- Spawning in games that send their map in pieces (StreamingEnabled). The character can arrive before the ground under it, and the player's own client moves it, so on a slow join it fell out of the map and died before the game was even on screen. The character is held still where it spawns until the player's client has the ground that the server sees below it. The client can only say that it's ready, which lets go of its own character and nothing else
+pcall(function()
+	if not workspace.StreamingEnabled then return end
+	local floorWait = 60 -- in seconds, for a client that never answers
+	local held = {}
+
+	-- the same as in the client's half below. Ground further down than this counts as none, as the game means the character to fall
+	local function floorBelow(root, character)
+		local ignored = { character }
+		-- what doesn't collide holds nobody up
+		for _ = 1, 10 do
+			local part, at = workspace:FindPartOnRayWithIgnoreList(Ray.new(root.Position, Vector3.new(0, -300, 0)), ignored)
+			if not part then return nil end
+			if part.CanCollide then return at.Y end
+			ignored[#ignored + 1] = part
+		end
+		return nil
+	end
+
+	local ready = Instance.new("RemoteEvent")
+	ready.Name = "JARFloorReady"
+	ready.Parent = game:GetService("ReplicatedStorage")
+
+	local function letGo(player)
+		local was = held[player]
+		held[player] = nil
+		if not was then return end
+		pcall(function() was.floor:Destroy() end)
+		pcall(function() was.root.Anchored = false end)
+	end
+
+	local function hold(player, character)
+		letGo(player)
+		local root = character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Torso")
+		if not root or root.Anchored then return end
+		root.Anchored = true
+		held[player] = { root = root, character = character, since = tick() }
+	end
+
+	local function watch(player)
+		player.CharacterAdded:connect(function(character) hold(player, character) end)
+		if player.Character then hold(player, player.Character) end
+	end
+	Players.PlayerAdded:connect(watch)
+	for _, player in ipairs(Players:GetPlayers()) do watch(player) end
+	Players.PlayerRemoving:connect(function(player) held[player] = nil end)
+
+	ready.OnServerEvent:connect(function(player, character, y)
+		local now = held[player]
+		if not now or character ~= now.character or type(y) ~= "number" or not now.floor then return end
+		if y > now.floor.Value - 3 then letGo(player) end
+	end)
+
+	-- the character is only put on its spawn after CharacterAdded, and a game may move it again, so the ground is looked for until the client is ready
+	RunService.Heartbeat:connect(function()
+		for player, now in pairs(held) do
+			-- whatever goes wrong here, the character is let go
+			local ok, y = pcall(floorBelow, now.root, now.character)
+			if not ok or not y or not now.root.Parent or tick() - now.since > floorWait then
+				letGo(player)
+			elseif now.floor then
+				now.floor.Value = y
+			else
+				now.floor = Instance.new("NumberValue")
+				now.floor.Name = "JARFloor"
+				now.floor.Value = y
+				now.floor.Parent = now.character
+			end
+		end
+	end)
+
+	local client = Instance.new("LocalScript")
+	client.Name = "JARFloorWait"
+	client.Source = [[
+local function floorBelow(root, character)
+	local ignored = { character }
+	-- what doesn't collide holds nobody up
+	for _ = 1, 10 do
+		local part, at = workspace:FindPartOnRayWithIgnoreList(Ray.new(root.Position, Vector3.new(0, -300, 0)), ignored)
+		if not part then return nil end
+		if part.CanCollide then return at.Y end
+		ignored[#ignored + 1] = part
+	end
+	return nil
+end
+local player = game:GetService("Players").LocalPlayer
+local ready = game:GetService("ReplicatedStorage"):WaitForChild("JARFloorReady")
+while true do
+	wait(0.1)
+	local character = player.Character
+	local floor = character and character:FindFirstChild("JARFloor")
+	local root = character and (character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Torso"))
+	if floor and root then
+		local y = floorBelow(root, character)
+		if y and y > floor.Value - 3 then ready:FireServer(character, y) end
+	end
+end
+]]
+	local sp = game:GetService("StarterPlayer")
+	local sps = sp:FindFirstChild("StarterPlayerScripts")
+	if not sps then sps = Instance.new("StarterPlayerScripts"); sps.Parent = sp end
+	client.Parent = sps
+	print "[JAR] characters wait for the ground when they spawn"
+end)
+
 -- Seal: protect JAR's remotes now that all of them exist
 sealProtectRemotes()
 
