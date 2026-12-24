@@ -308,7 +308,7 @@ func (o *orbiter) newRCCServer(id int) (*gameserver, error) {
 		return nil, err
 	}
 
-	script, err := o.composeHostScript(id)
+	script, kind, err := o.composeHostScript(id)
 	if err != nil {
 		relay.close()
 		return nil, err
@@ -316,9 +316,9 @@ func (o *orbiter) newRCCServer(id int) (*gameserver, error) {
 
 	jobID := strconv.Itoa(id)
 
-	Log(c.InBlue(fmt.Sprintf("Sending host job %d to RCC", id)))
+	Log(c.InBlue(fmt.Sprintf("Sending %s job %d to RCC", kind, id)))
 
-	if err := o.pool.Submit(jobID, "host", o.hostJobSOAP(id, script)); err != nil {
+	if err := o.pool.Submit(jobID, kind, o.hostJobSOAP(id, script)); err != nil {
 		relay.close()
 		return nil, fmt.Errorf("start RCC job: %w", err)
 	}

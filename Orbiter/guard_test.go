@@ -21,16 +21,20 @@ func TestFilteringEnabledFor(t *testing.T) {
 }
 
 func TestR15For(t *testing.T) {
-	cases := map[string]string{
-		"print 1\n-- JAR:FilteringEnabled=true\n-- JAR:R15=true\n": "true",
-		"print 1\n-- JAR:R15=false\n": "false",
-		"print 1\n": "false", // an older Site with no marker keeps its games R6
-		"print '-- JAR:R15=true'\n": "false", // only a whole-line marker counts
+	cases := map[string]bool{
+		"print 1\n-- JAR:FilteringEnabled=true\n-- JAR:R15=true\n": true,
+		"print 1\n-- JAR:R15=false\n": false,
+		"print 1\n": false, // an older Site with no marker keeps its games R6
+		"print '-- JAR:R15=true'\n": false, // only a whole-line marker counts
 	}
 
 	for serve, want := range cases {
-		if got := r15For(serve); got != want {
-			t.Errorf("r15For(%q) = %s, want %s", serve, got, want)
+		if got := r15For(config{R15Exe: "x"}, serve); got != want {
+			t.Errorf("r15For(%q) = %t, want %t", serve, got, want)
+		}
+
+		if r15For(config{}, serve) {
+			t.Errorf("r15For(%q) is true without an RCC for it", serve)
 		}
 	}
 }

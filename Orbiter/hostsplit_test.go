@@ -107,3 +107,29 @@ func TestHostpingURLHonoursLoopbackHost(t *testing.T) {
 		t.Errorf("hostpingURL = %q, want %q", got, want)
 	}
 }
+
+func TestR15GamesNeverShareAnRCC(t *testing.T) {
+	host := &rccInstance{kind: kindHost, alive: true}
+	r15 := &rccInstance{kind: kindR15, alive: true}
+	p := &pool{maxJobs: 10, instances: []*rccInstance{host}}
+
+	if got, ok := p.pickInstance(kindR15); ok {
+		t.Errorf("an R15 game was given an RCC for %q", got.kind)
+	}
+
+	p.instances = []*rccInstance{r15}
+
+	if got, ok := p.pickInstance(kindHost); ok {
+		t.Errorf("an R6 game was given an RCC for %q", got.kind)
+	}
+
+	p.instances = []*rccInstance{host, r15}
+
+	if got, _ := p.pickInstance(kindR15); got != r15 {
+		t.Error("an R15 game was not given its own RCC")
+	}
+
+	if got, _ := p.pickInstance(kindHost); got != host {
+		t.Error("an R6 game was not given its own RCC")
+	}
+}

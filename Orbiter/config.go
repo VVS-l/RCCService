@@ -24,6 +24,7 @@ type config struct {
 	MapOverride bool
 	RCCSpawn string // modeDirect or modeDetached
 	HostExe string // RCC_HOST_EXE: optional RCCService.exe for host (gameserver) jobs; render jobs use the default exe
+	R15Exe string // RCC_R15_EXE: a second RCCService.exe, with R15 switched on, for games that can have R15 characters. Its content folder must be the same one as HostExe's (a link to it), as places are only downloaded once. Empty makes every game R6
 	LoopbackHost string // RCC_LOOPBACK_HOST: host for the Orbiter's loopback callbacks in host scripts (default 127.0.0.1); set to a client-trusted name that resolves to loopback for engines that trust-check URLs
 	GameserverKey string // GAMESERVER_KEY: the Site's game-server bridge key, which host scripts send with their calls to the Site's /game routes; empty turns those calls off
 	JoinVerify string // JOIN_VERIFY: joinVerifyLog (default) only reports players the Site cannot verify, joinVerifyEnforce removes them and keeps them out of the bridges
@@ -155,6 +156,7 @@ func loadConfig(lookup func(string) (string, bool)) (config, error) {
 	cfg.MapLocation, cfg.MapOverride = lookup("RCC_MAP_LOCATION")
 
 	cfg.HostExe = get("RCC_HOST_EXE")
+	cfg.R15Exe = get("RCC_R15_EXE")
 
 	cfg.LoopbackHost = get("RCC_LOOPBACK_HOST")
 	if cfg.LoopbackHost == "" {

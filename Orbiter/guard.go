@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 
 	c "github.com/TwiN/go-color"
@@ -46,9 +45,9 @@ func filteringEnabledFor(serve string) string {
 	return "true"
 }
 
-// r15For reads a serve loadscript's R15 marker as a Lua boolean
-func r15For(serve string) string {
-	return strconv.FormatBool(reR15.MatchString(serve))
+// r15For reports whether a game can have R15 characters: its serve loadscript's R15 marker says so, and there is an RCC to run it on
+func r15For(cfg config, serve string) bool {
+	return cfg.R15Exe != "" && reR15.MatchString(serve)
 }
 
 // guardEvent is one thing Seal noticed in a hosted gameserver. User is the player's number, or 0 when the server could not tell who it was
