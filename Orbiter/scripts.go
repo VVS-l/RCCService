@@ -67,7 +67,7 @@ do
 		local BadgeService = game:GetService("BadgeService")
 		local q = "?key=" .. badgeKey
 		pcall(function() BadgeService:SetAwardBadgeUrl(url .. "/game/badge/award" .. q .. "&UserID=%d&BadgeID=%d&PlaceID=%d") end)
-		pcall(function() BadgeService:SetHasBadgeUrl(url .. "/game/badge/has" .. q .. "&UserID=%d&BadgeID=%d") end)
+		pcall(function() BadgeService:SetHasBadgeUrl(url .. "/game/badge/has" .. q .. "&UserID=%d&BadgeID=%d&place=" .. _PLACE_ID) end)
 		pcall(function() BadgeService:SetIsBadgeDisabledUrl(url .. "/game/badge/disabled" .. q .. "&BadgeID=%d&PlaceID=%d") end)
 	else
 		print "[JAR] game badges off: no gameserver key is set, or it has characters a URL would need escaped"
@@ -318,7 +318,7 @@ pcall(function()
 	end
 end)
 
--- JAR developer products: things a game sells again and again and gives out itself. The engine's own way asks Roblox's servers, which do not answer for JAR, so the buy window (PurchasePromptScript2 in the client) asks here instead, and the Site does the selling (its /game/product routes).
+-- JAR developer products: things a game sells again and again and gives out itself. Game passes are sold the same way, except that the player keeps them, so there is no receipt. The engine's own way asks Roblox's servers, which do not answer for JAR, so the buy window (PurchasePromptScript2 in the client) asks here instead, and the Site does the selling (its /game/product routes).
 -- A purchase only starts from the engine's ClientPurchaseSuccess event, which a game's own scripts cannot send, so no game can buy something for a player who did not press Buy. It carries the token of an offer that was made to that very player, with the price they were shown.
 -- The game hears about it through JARModern, which stands in for MarketplaceService.ProcessReceipt: a BindableEvent hands it the receipt and another brings back its answer. What it has not given out yet stays with the Site and is offered again when the player joins or buys something else.
 pcall(function()
@@ -379,23 +379,24 @@ pcall(function()
 	end
 
 	-- what a product is, kept for a short while, as games ask for all of theirs at once and often
-	local infos = {}
+	local infos = { product = {}, pass = {} }
 	local infoCount = 0
-	local function infoOf(id, quiet)
+	local function infoOf(id, quiet, kind)
 		if not validId(id) then return nil end
-		local known = infos[id]
+		kind = kind or "product"
+		local known = infos[kind][id]
 		if known and tick() - known.at < 30 then return known.info end
 		if not known then
 			if infoCount >= 500 then
-				infos = {}
+				infos = { product = {}, pass = {} }
 				infoCount = 0
 			end
 			infoCount = infoCount + 1
 		end
 		-- quiet leaves an id that has no product out of what the game's owner is told it tried to sell
-		local data = post("info", { product = id, quiet = quiet })
+		local data = post("info", { product = id, quiet = quiet, pass = kind == "pass" })
 		if not data then return known and known.info or nil end
-		infos[id] = { at = tick(), info = data }
+		infos[kind][id] = { at = tick(), info = data }
 		return data
 	end
 
@@ -408,9 +409,14 @@ pcall(function()
 	local answerEvent = Instance.new("BindableEvent")
 	answerEvent.Name = "Answer"
 	answerEvent.Parent = folder
+	-- tells the game's scripts that a player now has a pass
+	local passEvent = Instance.new("BindableEvent")
+	passEvent.Name = "PassSold"
+	passEvent.Parent = folder
 	local infoFunction = Instance.new("BindableFunction")
 	infoFunction.Name = "Info"
-	infoFunction.OnInvoke = function(id, userId)
+	infoFunction.OnInvoke = function(id, userId, isPass)
+		if isPass then return infoOf(id, true, "pass") end
 		local info = infoOf(id)
 		if validId(id) then noteBigId(userId, id, info) end
 		return info
@@ -496,13 +502,18 @@ pcall(function()
 				if not jarVerifiedOk(player) then return end
 				offer.result = { ok = false, reason = "the shop is not answering" }
 				local sale = { id = token, player = userId, product = offer.product, price = offer.price }
-				local data = post("buy", { id = token, player = userId, product = offer.product, price = offer.price })
+				local function buy() return post("buy", { id = token, player = userId, product = offer.product, price = offer.price, pass = offer.pass }) end
+				local data = buy()
 				-- asking again with the same id never charges twice, and answers how the first one went
-				if not data then data = post("buy", { id = token, player = userId, product = offer.product, price = offer.price }) end
+				if not data then data = buy() end
 				if not data then return end
 				offer.result = { ok = data.ok == true, reason = type(data.reason) == "string" and data.reason or nil }
 				if data.ok ~= true then return end
-				print(("[JAR] player %d bought product %.0f for %d"):format(userId, offer.product, offer.price))
+				print(("[JAR] player %d bought %s %.0f for %d"):format(userId, offer.pass and "pass" or "product", offer.product, offer.price))
+				if offer.pass then
+					passEvent:Fire(userId, offer.product)
+					return
+				end
 				if listening then
 					handOut(player, sale)
 					handOutWaiting(player)
@@ -524,21 +535,24 @@ pcall(function()
 			return offer and offer.token == id and offer.result or nil
 		end
 		if not validId(id) then return nil end
-		if action == "info" then
-			-- a game's own scripts asking about a product
-			if not infos[id] and not allowed(player, "i", 0.05) then return nil end
-			local info = infoOf(id, true)
-			noteBigId(player.userId, id, info)
+		if action == "info" or action == "passInfo" then
+			-- a game's own scripts asking about a product or a pass
+			local kind = action == "info" and "product" or "pass"
+			if not infos[kind][id] and not allowed(player, "i", 0.05) then return nil end
+			local info = infoOf(id, true, kind)
+			if kind == "product" then noteBigId(player.userId, id, info) end
 			return info
 		end
-		if action ~= "offer" or not allowed(player, "o", 0.3) then return nil end
-		local product = fullId(player, id)
-		local data = post("info", { product = product, player = player.userId })
+		local isPass = action == "pass"
+		if (action ~= "offer" and not isPass) or not allowed(player, "o", 0.3) then return nil end
+		local product = isPass and id or fullId(player, id)
+		local data = post("info", { product = product, player = player.userId, pass = isPass })
 		if not data then return nil end
+		if data.owned == true then return { ok = true, owned = true, id = data.id, name = tostring(data.name), price = 0, balance = 0 } end
 		if data.ok ~= true or data.forSale ~= true or type(data.price) ~= "number" then return { ok = false } end
 		local token = HttpService:GenerateGUID(false)
-		offers[player] = { token = token, product = product, price = data.price }
-		return { ok = true, token = token, name = tostring(data.name), price = data.price, balance = data.balance }
+		offers[player] = { token = token, product = product, price = data.price, pass = isPass }
+		return { ok = true, token = token, id = data.id, name = tostring(data.name), price = data.price, balance = data.balance }
 	end
 
 	bigIds.Parent = ReplicatedStorage
