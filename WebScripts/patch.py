@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
-"""Makes a copy of the 2016 RCCService.exe that loads JARWeb.dll.
+"""Makes a copy of the 2016 RCCService.exe that loads JARWeb.dll, or takes that out again.
 
 python3 patch.py <RCCService.exe> <new file>
+python3 patch.py --undo <patched RCCService.exe> <new file>
 
 Two calls in the server are pointed at a new section at the end of the file. The first time each runs, it loads JARWeb.dll from beside the exe and looks up the function that takes the call's place. If the DLL is missing, the call goes where it always did, so the server still works, without browser players.
+
+Undoing gives back the exact file that was patched. Other changes to the program, such as R15's, are kept both ways.
 """
 
 import hashlib
 import struct
 import sys
 
-# RCCService 0.271.1.32426 with JAR's join key, as on the live server
-EXPECTED = "373444d0af4972646f0929860435ab4b30d3d435cc1108f2e15476760ac300a9"
+# RCCService 0.271.1.32426 with JAR's join key, as live before Dec 24, 2026, and the same with R15's changes
+KNOWN = {
+    "373444d0af4972646f0929860435ab4b30d3d435cc1108f2e15476760ac300a9": "without R15",
+    "f4c3e8a05e9395d402f571cdca325e2ecacde85707f582f9ecb1bfec361aa08c": "with R15",
+}
+SIZE = 17859288  # The same for both
 
 BASE = 0x400000
 LOAD_LIBRARY = 0xF65250
@@ -104,15 +111,48 @@ def patch(exe):
     return bytes(out + data)
 
 
+def undo(exe):
+    out = bytearray(exe)
+    pe = struct.unpack_from("<I", out, 0x3C)[0]
+    sections = struct.unpack_from("<H", out, pe + 6)[0]
+    header = pe + 24 + struct.unpack_from("<H", out, pe + 20)[0] + 40 * (sections - 1)
+    if out[header : header + 8] != b".jarweb\0":
+        raise SystemExit("This program doesn't have the browser add-on")
+
+    struct.pack_into("<I", out, pe + 80, struct.unpack_from("<I", out, header + 12)[0])
+    struct.pack_into("<H", out, pe + 6, sections - 1)
+    out[header : header + 40] = bytes(40)
+    for call, original, _ in CALLS:
+        struct.pack_into("<i", out, file_offset(call) + 1, original - call - 5)
+    return bytes(out[:SIZE])
+
+
+def known(exe):
+    """Which program this is. Stops if it is one the addresses here may not fit."""
+    digest = hashlib.sha256(exe).hexdigest()
+    if digest not in KNOWN:
+        raise SystemExit(f"This isn't a program that this was made for: {digest}")
+    return KNOWN[digest]
+
+
 def main():
-    if len(sys.argv) != 3:
+    args = sys.argv[1:]
+    undoing = args[:1] == ["--undo"]
+    if len(args) != 2 + undoing:
         raise SystemExit(__doc__)
-    with open(sys.argv[1], "rb") as file:
+    source, target = args[-2:]
+    with open(source, "rb") as file:
         exe = file.read()
-    if hashlib.sha256(exe).hexdigest() != EXPECTED:
-        raise SystemExit("This isn't the RCCService.exe that the addresses here are for")
-    with open(sys.argv[2], "wb") as file:
-        file.write(patch(exe))
+    if undoing:
+        new = undo(exe)
+        kind = known(new)
+    else:
+        kind = known(exe)
+        new = patch(exe)
+        assert undo(new) == exe
+    with open(target, "wb") as file:
+        file.write(new)
+    print(kind, hashlib.sha256(new).hexdigest())
 
 
 if __name__ == "__main__":
