@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -36,7 +37,7 @@ func TestComposeHostScriptFailsWhenTheSiteDoes(t *testing.T) {
 	o := testOrbiter(t)
 	o.cfg.SiteURL = site.URL
 
-	if _, err := o.composeHostScript(42); err == nil || !strings.Contains(err.Error(), "fetch serve script") {
+	if _, _, err := o.composeHostScript(42); err == nil || !strings.Contains(err.Error(), "fetch serve script") {
 		t.Errorf("composeHostScript error = %v, want a fetch serve script error", err)
 	}
 }
@@ -56,9 +57,13 @@ func TestComposeHostScriptFetchesAndFills(t *testing.T) {
 	o := testOrbiter(t)
 	o.cfg.SiteURL = site.URL
 
-	script, err := o.composeHostScript(42)
+	script, kind, err := o.composeHostScript(42)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if kind != kindHost {
+		t.Errorf("kind = %q, want %q", kind, kindHost)
 	}
 
 	if !strings.Contains(script, `game:Load("http://www.mercs.dev/asset/?id=42")`) {
@@ -68,6 +73,44 @@ func TestComposeHostScriptFetchesAndFills(t *testing.T) {
 	for _, p := range hostPlaceholders {
 		if strings.Contains(script, p) {
 			t.Errorf("%s was left in the composed host script", p)
+		}
+	}
+}
+
+func TestComposeHostScriptSendsR15GamesToTheirOwnRCC(t *testing.T) {
+	marker := "true"
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/game/42/serve" {
+			http.NotFound(w, r)
+			return
+		}
+
+		w.Write([]byte(serveLoadscript + "\n-- JAR:R15=" + marker + "\n"))
+	}))
+
+	defer site.Close()
+
+	r15Exe := filepath.Join(t.TempDir(), "RCCService.exe")
+	writeRCCDir(t, r15Exe)
+
+	o := testOrbiter(t)
+	o.cfg.SiteURL = site.URL
+
+	for _, test := range []struct{ name, exe, marker, kind, r15 string }{
+		{"an R15 game", r15Exe, "true", kindR15, "true"},
+		{"an R6 game", r15Exe, "false", kindHost, "false"},
+		{"no R15 program set", "", "true", kindHost, "false"},
+		{"R15 program missing", r15Exe + ".gone", "true", kindHost, "false"},
+	} {
+		o.cfg.R15Exe, marker = test.exe, test.marker
+
+		script, kind, err := o.composeHostScript(42)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if kind != test.kind || !strings.Contains(script, "if "+test.r15+" then pcall(function() ContentProvider:SetBaseUrl(\"https://") {
+			t.Errorf("%s: kind = %q, or its script has the wrong R15 setting", test.name, kind)
 		}
 	}
 }

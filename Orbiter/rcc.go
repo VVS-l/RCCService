@@ -25,7 +25,7 @@ type (
 		port int
 		exe string // resolved RCCService executable path, from findRCCExe
 
-		// dedicated workload: "render" or "host"; instances never change kind
+		// dedicated workload: "render", kindHost or kindR15; instances never change kind
 		kind string
 		mu sync.Mutex
 		jobs map[string]*job
@@ -45,6 +45,7 @@ type (
 		renew bool
 		spawnMode string
 		hostExe string // optional RCCService.exe for host jobs; empty means use the default
+		r15Exe string // RCCService.exe for games with R15 characters
 		client *http.Client
 		mu sync.Mutex
 		jobs map[string]*job
@@ -53,7 +54,7 @@ type (
 	}
 
 	job struct {
-		id, kind string // "render" or "host"
+		id, kind string // "render", kindHost or kindR15
 		instance *rccInstance // guarded by pool.mu
 		stopRenew chan struct{}
 		stopOnce, closeOnce sync.Once
@@ -61,6 +62,10 @@ type (
 )
 
 const (
+	// the kinds of job that run a game. An RCC keeps settings such as its base URLs, and what it learnt about players, for every game it runs, and with R15 switched on it no longer dresses characters the old way. So games with R15 characters have RCCs of their own, and never share one with an R6 game
+	kindHost = "host"
+	kindR15 = "r15"
+
 	// RCCService.exe sits in the RCCService directory. It is looked for in the working directory first, then in its parent, since the Orbiter is usually run from the Orbiter directory of a checkout, with RCCService beside it
 	exePathHere = "./RCCService/RCCService.exe"
 	exePathParent = "../RCCService/RCCService.exe"
@@ -194,6 +199,7 @@ func newPool(cfg config, reserved ...int) *pool {
 		renew: cfg.HostExpiration > 0,
 		spawnMode: cfg.RCCSpawn,
 		hostExe: cfg.HostExe,
+		r15Exe: cfg.R15Exe,
 		client: &http.Client{
 			Timeout: rccStartTimeout,
 		},
@@ -267,6 +273,11 @@ func (p *pool) allocPort() (int, error) {
 	return 0, errors.New("no available ports")
 }
 
+// runsGames reports whether a kind of job is a gameserver, rather than a render
+func runsGames(kind string) bool {
+	return kind == kindHost || kind == kindR15
+}
+
 // getJob returns the job with an id, or nil
 func (p *pool) getJob(id string) *job {
 	p.mu.Lock()
@@ -286,7 +297,7 @@ func (p *pool) instanceOf(j *job) *rccInstance {
 }
 
 // pickInstance grabs the same-kind instance with the fewest active jobs; ok = one was found.
-// Render and host instances never share jobs
+// Instances of different kinds never share jobs
 func (p *pool) pickInstance(kind string) (instance *rccInstance, ok bool) {
 	p.mu.Lock()
 
@@ -404,7 +415,7 @@ func (i *rccInstance) kill() {
 
 // idleShutdown closes an instance if it's a host instance with no active jobs left; the always-on render instance is never shut down this way
 func (p *pool) idleShutdown(instance *rccInstance) {
-	if instance == nil || instance.kind != "host" {
+	if instance == nil || !runsGames(instance.kind) {
 		return
 	}
 
@@ -677,8 +688,11 @@ func (p *pool) run(i *rccInstance) {
 
 // exeFor resolves the RCCService.exe for a job kind. Host jobs use the configured host exe when set, so gameservers can run a version-matched build, while render jobs always use the default exe.
 func (p *pool) exeFor(kind string) (string, error) {
-	if kind == "host" {
+	switch kind {
+	case kindHost:
 		return hostRCCExe(p.hostExe)
+	case kindR15:
+		return hostRCCExe(p.r15Exe)
 	}
 
 	return findRCCExe()
@@ -823,7 +837,7 @@ func (p *pool) Submit(id, kind, soap string) error {
 	Log(c.InGreen(fmt.Sprintf("Job %s (%s) started on instance port %d", id, kind, instance.port)))
 
 	// hosting jobs get their leases renewed, render jobs expire by themselves (30s)
-	if kind == "host" && p.renew {
+	if runsGames(kind) && p.renew {
 		go p.renewLoop(j)
 	}
 

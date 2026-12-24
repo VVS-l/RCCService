@@ -56,7 +56,7 @@ func hostScriptFor(cfg config, serve string, id int) string {
 	}
 
 	// a single-pass replacer, so a substituted value is never rescanned for placeholders
-	replacer := strings.NewReplacer("_BASE_URL", baseURL, "_PLACE_ID", strconv.Itoa(id), "_MAP_LOCATION", strconv.Quote(mapLocation), "_SERVER_PORT", strconv.Itoa(idToPort(id)), "_PRESENCE_PING", presenceLine, "_HOSTPING_URL", hostpingURL(id), "_ABUSE_REPORT_URL", abuseReportURL(id), "_CHATLOG_URL", chatLogURL(id), "_GAMESERVER_KEY", cfg.GameserverKey, "_JOIN_VERIFY", cfg.JoinVerify, "_GUARD_URL", guardURL(id), "_FILTERING_ENABLED", filteringEnabledFor(serve), "_R15", r15For(serve))
+	replacer := strings.NewReplacer("_BASE_URL", baseURL, "_PLACE_ID", strconv.Itoa(id), "_MAP_LOCATION", strconv.Quote(mapLocation), "_SERVER_PORT", strconv.Itoa(idToPort(id)), "_PRESENCE_PING", presenceLine, "_HOSTPING_URL", hostpingURL(id), "_ABUSE_REPORT_URL", abuseReportURL(id), "_CHATLOG_URL", chatLogURL(id), "_GAMESERVER_KEY", cfg.GameserverKey, "_JOIN_VERIFY", cfg.JoinVerify, "_GUARD_URL", guardURL(id), "_FILTERING_ENABLED", filteringEnabledFor(serve), "_R15", strconv.FormatBool(r15For(cfg, serve)))
 
 	return replacer.Replace(rccHostScript)
 }
@@ -95,14 +95,25 @@ func (o *orbiter) fetchServeScript(id int) ([]byte, error) {
 	return body, nil
 }
 
-// composeHostScript builds the inline, RCC-safe host script for a place. Most of its parameters come from the Site's serve loadscript, which already has the right domain, map and authentication
-func (o *orbiter) composeHostScript(id int) (string, error) {
+// composeHostScript builds the inline, RCC-safe host script for a place, and tells which kind of job runs it. Most of its parameters come from the Site's serve loadscript, which already has the right domain, map and authentication
+func (o *orbiter) composeHostScript(id int) (script, kind string, err error) {
 	serve, err := o.fetchServeScript(id)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	cfg := o.cfg
+	kind = kindHost
+
+	if r15For(cfg, string(serve)) {
+		// a game is better off with R6 characters than not starting at all
+		if _, err := hostRCCExe(cfg.R15Exe); err != nil {
+			Log(c.InRed(fmt.Sprintf("[compose] %d - cannot use RCC_R15_EXE, so the game is R6: %s", id, err.Error())))
+			cfg.R15Exe = ""
+		} else {
+			kind = kindR15
+		}
+	}
 
 	// load the place from a local copy rather than over http, unless RCC_MAP_LOCATION already overrides the map
 	if !cfg.MapOverride {
@@ -120,11 +131,11 @@ func (o *orbiter) composeHostScript(id int) (string, error) {
 		Log(c.InYellow(fmt.Sprintf("[compose] %d - could not copy the CoreGUI year packages locally: %s", id, err.Error())))
 	}
 
-	script := hostScriptFor(cfg, string(serve), id)
+	script = hostScriptFor(cfg, string(serve), id)
 
-	Log(c.InBlue(fmt.Sprintf("[compose] %d - host script ready (%d chars)", id, len(script))))
+	Log(c.InBlue(fmt.Sprintf("[compose] %d - %s script ready (%d chars)", id, kind, len(script))))
 
-	return script, nil
+	return script, kind, nil
 }
 
 // registerServeScript stores a serve script under a fresh token and returns the token
