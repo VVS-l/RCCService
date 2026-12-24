@@ -13,10 +13,10 @@ import hashlib
 import struct
 import sys
 
-# RCCService 0.271.1.32426 with JAR's join key, as live before Dec 24, 2026, and the same with R15's changes
+# RCCService 0.271.1.32426 as JAR hosts games with it, before and after R15's changes
 KNOWN = {
-    "373444d0af4972646f0929860435ab4b30d3d435cc1108f2e15476760ac300a9": "without R15",
-    "f4c3e8a05e9395d402f571cdca325e2ecacde85707f582f9ecb1bfec361aa08c": "with R15",
+    "6b82d4c9624e81baea2051f89a533724aa9223dd9110e43ea9710ba052af9cbe": "without R15",
+    "60e56fc53d1e4b98ee69adc9851c7eb2ade79ba60692bdc715c2059375c8b8bb": "with R15",
 }
 SIZE = 17859288  # The same for both
 

@@ -5,7 +5,7 @@ Lets players in a browser run game scripts, on the same 2016 game servers as eve
 The 2016 game server compiles each script to its own kind of bytecode for its players. The browser player runs Luau and has no compiler, so without this it draws the game but runs no scripts: no camera, no walking, no menus. `JARWeb.dll` compiles the same scripts with the open-source [Luau](https://github.com/luau-lang/luau) compiler and sends those to browser players instead. PC players get exactly what they got before.
 
 - `webscripts.cpp` becomes `JARWeb.dll`. A player counts as a browser player if they give their platform as "Web" when they join.
-- `patch.py` makes the copy of `RCCService.exe` that loads the DLL. It changes the addresses of two calls and adds a small section. It only takes the build that JAR hosts games with (0.271.1.32426 with JAR's join key), with or without R15's changes, and keeps those. It can also take its own changes out again.
+- `patch.py` makes the copy of `RCCService.exe` that loads the DLL. It changes the addresses of two calls and adds a small section. It only takes the build that JAR hosts games with (0.271.1.32426 with JAR's changes), with or without R15's changes, and keeps those. It can also take its own changes out again.
 
 ## Building
 
