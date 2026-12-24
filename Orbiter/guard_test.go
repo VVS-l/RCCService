@@ -20,6 +20,21 @@ func TestFilteringEnabledFor(t *testing.T) {
 	}
 }
 
+func TestR15For(t *testing.T) {
+	cases := map[string]string{
+		"print 1\n-- JAR:FilteringEnabled=true\n-- JAR:R15=true\n": "true",
+		"print 1\n-- JAR:R15=false\n": "false",
+		"print 1\n": "false", // an older Site with no marker keeps its games R6
+		"print '-- JAR:R15=true'\n": "false", // only a whole-line marker counts
+	}
+
+	for serve, want := range cases {
+		if got := r15For(serve); got != want {
+			t.Errorf("r15For(%q) = %s, want %s", serve, got, want)
+		}
+	}
+}
+
 func TestParseGuardBatch(t *testing.T) {
 	body := `{"jobId":" job ","events":[
 		{"user":7.0,"kind":"speed","detail":" 60 studs/s ","action":"reset","time":1700000000.0},

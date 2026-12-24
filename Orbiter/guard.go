@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 
 	c "github.com/TwiN/go-color"
@@ -29,6 +30,9 @@ var (
 	// the Site marks each serve loadscript with whether the place runs with FilteringEnabled. A place whose owner chose legacy mode says false; anything else, including an older Site that sends no marker, gets FilteringEnabled
 	reFilteringEnabled = regexp.MustCompile(`(?m)^-- JAR:FilteringEnabled=(true|false)\s*$`)
 
+	// the Site also marks whether the place can have R15 characters. Anything but true, including an older Site that sends no marker, keeps the place R6
+	reR15 = regexp.MustCompile(`(?m)^-- JAR:R15=true\s*$`)
+
 	guardKinds = regexp.MustCompile(`^[A-Za-z]{1,24}$`)
 	guardActions = map[string]bool{"flag": true, "reset": true, "kick": true}
 )
@@ -40,6 +44,11 @@ func filteringEnabledFor(serve string) string {
 	}
 
 	return "true"
+}
+
+// r15For reads a serve loadscript's R15 marker as a Lua boolean
+func r15For(serve string) string {
+	return strconv.FormatBool(reR15.MatchString(serve))
 }
 
 // guardEvent is one thing Seal noticed in a hosted gameserver. User is the player's number, or 0 when the server could not tell who it was

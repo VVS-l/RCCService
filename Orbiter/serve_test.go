@@ -23,6 +23,7 @@ var hostPlaceholders = []string{
 	"_CHATLOG_URL",
 	"_GAMESERVER_KEY",
 	"_JOIN_VERIFY",
+	"_R15",
 }
 
 func TestComposeHostScriptFailsWhenTheSiteDoes(t *testing.T) {
