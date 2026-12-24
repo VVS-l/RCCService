@@ -107,6 +107,41 @@ local jarVerifying = {}
 local jarVerifyQueue = {}
 local VerifyHttp = game:GetService("HttpService")
 
+-- An account can only be in a game once, and the newest join stays. Left alone, this engine takes the older player out of Players when the same account joins again but leaves their connection open, so that client keeps running without a character, and the game server can crash later. The older one is told why and disconnected instead. This works from the connections, as GetPlayers has neither of the two while the engine swaps them. Kick is no use here: its message no longer reaches a player being taken out, and it disconnects everyone with the player's id, the newer join included
+local jarClosing = {}
+local jarNotify
+
+local function jarPlayerOf(connection)
+	local ok, player = pcall(function() return connection:GetPlayer() end)
+	return ok and player or nil
+end
+
+-- whether the player's account is also here through another join
+local function jarElsewhere(player)
+	for _, connection in ipairs(NetworkServer:GetChildren()) do
+		local other = jarPlayerOf(connection)
+		if other and other ~= player and other.userId == player.userId then return true end
+	end
+	return false
+end
+
+local function jarCloseOlder(player)
+	for _, connection in ipairs(NetworkServer:GetChildren()) do
+		if jarPlayerOf(connection) == player then
+			print("[JAR] " .. tostring(player.Name) .. " (" .. tostring(player.userId) .. ") joined again, so the older join is closed")
+			if jarNotify then jarNotify(player, "notice", "You joined this game again from another window or device, so this one was closed.") end
+			-- a second is enough for the message to arrive
+			jarClosing[#jarClosing + 1] = { connection = connection, at = tick() + 1 }
+		end
+	end
+end
+RunService.Heartbeat:connect(function()
+	local first = jarClosing[1]
+	if not first or tick() < first.at then return end
+	table.remove(jarClosing, 1)
+	pcall(function() first.connection:CloseConnection() end)
+end)
+
 -- true once the Site has verified the player; false if it refused them, the Site could not be reached (asked again next time), or no key is set
 local function jarVerify(player)
 	if jarVerified[player] ~= nil then return jarVerified[player] end
@@ -152,14 +187,17 @@ RunService.Heartbeat:connect(function()
 	if player and player.Parent then pcall(jarVerify, player) end
 end)
 Players.PlayerRemoving:connect(function(player)
-	-- tell the Site the player left, so their profile stops saying In Game straight away rather than when their client's last check-in goes stale. Only players the Site verified at join are reported, so a modified client cannot clear someone else's presence. Done here, before the verification is forgotten
-	if jarVerified[player] == true then
+	local elsewhere = jarElsewhere(player)
+	if elsewhere then jarCloseOlder(player) end
+	-- tell the Site the player left, so their profile stops saying In Game straight away rather than when their client's last check-in goes stale. Only players the Site verified at join are reported, so a modified client cannot clear someone else's presence. Done here, before the verification is forgotten. A player whose account is still here through a newer join has not left
+	if jarVerified[player] == true and not elsewhere then
 		local ok, res = pcall(function()
 			return game:HttpPost(url .. "/game/left", VerifyHttp:JSONEncode({ key = jarVerifyKey, place = _PLACE_ID, player = player.userId }), true, "application/json")
 		end)
 		if not ok then print("[JAR] leave report failed: " .. tostring(res)) end
 	end
-	jarVerified[player] = nil
+	-- until an older join is closed its client can still ask for things, which the Site would refuse
+	if elsewhere then jarVerified[player] = false else jarVerified[player] = nil end
 	jarVerifying[player] = nil
 end)
 
@@ -897,6 +935,8 @@ for _, player in ipairs(Players:GetPlayers()) do sealPlayer(player) end
 
 Players.PlayerRemoving:connect(function(player)
 	moveState[player] = nil
+	-- what follows is kept by account, and a newer join of the same account still needs it
+	if jarElsewhere(player) then return flushGuard() end
 	jarStaff[player.userId] = nil
 	jarAdminExempt[player.userId] = nil
 	local id = tostring(player.userId)
@@ -1412,6 +1452,8 @@ end
 local function adminNotify(player, kind, text, from)
 	pcall(function() adminNotice:FireClient(player, kind, text, from or "") end)
 end
+
+jarNotify = adminNotify
 
 local function adminNotifyAll(kind, text, from)
 	for _, player in ipairs(Players:GetPlayers()) do adminNotify(player, kind, text, from) end
@@ -1958,6 +2000,7 @@ end
 Players.PlayerAdded:connect(adminWatch)
 for _, player in ipairs(Players:GetPlayers()) do adminWatch(player) end
 Players.PlayerRemoving:connect(function(player)
+	if jarElsewhere(player) then return end
 	local id = player.userId
 	adminFrozen[id] = nil
 	adminGod[id] = nil
