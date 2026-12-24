@@ -925,16 +925,60 @@ local function hideAll(message)
 	return (string.gsub(message, "%S", "#"))
 end
 
-local function filterChat(player, message)
+-- whether the Site answered, and the filtered text, which is all # when it didn't
+local function askFilter(userId, message)
 	local ok, filtered = pcall(function()
-		local body = '{"text":' .. jsonText(message) .. string.format(',"userId":%d}', player.userId)
+		local body = '{"text":' .. jsonText(message) .. string.format(',"userId":%d}', userId)
 		local response = HttpService:JSONDecode(game:HttpPost(url .. "/moderation/filtertext", body, true, "application/json"))
 		return response.data.white
 	end)
-	if ok and type(filtered) == "string" then return filtered end
+	if ok and type(filtered) == "string" then return true, filtered end
 	print("[Orbiter][RCC]: chat filter failed: " .. tostring(filtered))
-	return hideAll(message)
+	return false, hideAll(message)
 end
+
+local function filterChat(player, message)
+	local _, filtered = askFilter(player.userId, message)
+	return filtered
+end
+
+-- text a game itself asks to have filtered, such as a sign or a pet's name. The engine's own functions for this always fail here, as they build an address it then refuses, so a rewritten place's scripts ask this instead (JARModern.lua, in the Site). It is in ServerStorage, where players can't reach it
+local gameFilter = Instance.new("BindableFunction")
+gameFilter.Name = "JARFilterText"
+-- each request holds up the whole server, and games ask for the same text again and again
+local filteredTexts, filteredCount = {}, 0
+function gameFilter.OnInvoke(text, player)
+	text = tostring(text)
+	local userId = 0
+	pcall(function() userId = player.userId end)
+	local key = userId .. ":" .. text
+	if filteredTexts[key] then return filteredTexts[key] end
+	local parts = {}
+	local rest = text
+	while #rest > 0 do
+		-- the Site reads up to 1000 characters at a time
+		local cut = 900
+		while cut > 0 and (rest:byte(cut + 1) or 0) >= 128 and rest:byte(cut + 1) < 192 do cut = cut - 1 end
+		parts[#parts + 1] = rest:sub(1, cut)
+		rest = rest:sub(cut + 1)
+	end
+	local failed = false
+	for i, part in ipairs(parts) do
+		if part:find("%S") then
+			local ok, filtered = askFilter(userId, part)
+			failed = failed or not ok
+			parts[i] = filtered
+		end
+	end
+	local answer = table.concat(parts)
+	if not failed then
+		if filteredCount >= 500 then filteredTexts, filteredCount = {}, 0 end
+		filteredTexts[key] = answer
+		filteredCount = filteredCount + 1
+	end
+	return answer
+end
+pcall(function() gameFilter.Parent = game:GetService("ServerStorage") end)
 
 local function fireChat(fire)
 	local ok, err = pcall(fire)
