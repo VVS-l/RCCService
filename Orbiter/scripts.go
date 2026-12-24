@@ -834,7 +834,7 @@ local sealStockGuis = {
 	Backpack = true, Dialog = true, Healthbar = true, Keyboard = true, NotificationDetails = true,
 	Notifications = true, RecenterCountdown = true, SettingsMenu = true, Topbar3D = true, UserGui = true,
 }
-local sealProtected = { JARList = true, JARAction = true, JARFilteredChat = true, JARAdmin = true, JARBuy = true, JARProductIds = true }
+local sealProtected = { JARList = true, JARAction = true, JARFilteredChat = true, JARPrivateChat = true, JARAdmin = true, JARBuy = true, JARProductIds = true }
 local sealGenuine = setmetatable({}, { __mode = "k" })
 local function protectIn(container)
 	if not container then return end
@@ -1135,13 +1135,15 @@ local function flushChat()
 	pcall(function() game:HttpPost("_CHATLOG_URL", body, true, "text/json") end)
 end
 
+local function logChat(player, message, recipient)
+	local line = { user = player.userId, text = message, time = os.time() }
+	if recipient then line.to = recipient.userId end
+	chatBuffer[#chatBuffer + 1] = line
+	if #chatBuffer >= 100 then flushChat() end
+end
+
 local function logChatOf(player)
-	player.Chatted:connect(function(message, recipient)
-		local line = { user = player.userId, text = message, time = os.time() }
-		if recipient then line.to = recipient.userId end
-		chatBuffer[#chatBuffer + 1] = line
-		if #chatBuffer >= 100 then flushChat() end
-	end)
+	player.Chatted:connect(function(message, recipient) logChat(player, message, recipient) end)
 end
 
 Players.PlayerAdded:connect(logChatOf)
@@ -1230,8 +1232,8 @@ local function fireChat(fire)
 	if not ok then print("[Orbiter][RCC]: sending filtered chat failed: " .. tostring(err)) end
 end
 
--- chatType is "All", "Team", or "Whisper"
-local function passOnChat(chatType, player, message, target)
+-- chatType is "All", "Team", or "Whisper". direct: the message came through JARPrivateChat, so clients have no raw copy of it to wait for
+local function passOnChat(chatType, player, message, target, direct)
 	if type(message) ~= "string" or message == "" then return end
 	-- muted players are heard by nobody, and staff commands are run rather than shown
 	if jarMuted[player.userId] then return end
@@ -1251,12 +1253,12 @@ local function passOnChat(chatType, player, message, target)
 	end
 	local filtered = filterChat(player, message)
 	if chatType == "Whisper" and target then
-		fireChat(function() filteredChat:FireClient(player, player, filtered, chatType, target) end)
-		if target ~= player then fireChat(function() filteredChat:FireClient(target, player, filtered, chatType, target) end) end
+		fireChat(function() filteredChat:FireClient(player, player, filtered, chatType, target, direct) end)
+		if target ~= player then fireChat(function() filteredChat:FireClient(target, player, filtered, chatType, target, direct) end) end
 	elseif chatType == "Team" then
 		for _, other in ipairs(Players:GetPlayers()) do
 			if not other.Neutral and other.TeamColor == player.TeamColor then
-				fireChat(function() filteredChat:FireClient(other, player, filtered, chatType) end)
+				fireChat(function() filteredChat:FireClient(other, player, filtered, chatType, nil, direct) end)
 			end
 		end
 	else
@@ -1264,7 +1266,7 @@ local function passOnChat(chatType, player, message, target)
 	end
 end
 
--- each player's Chatted fires on the server (the chat log relies on it), while Players.PlayerChatted seems not to (chat never reached clients when it was relied on). Chatted only tells whispers apart, so team chat goes to everyone for now
+-- each player's Chatted fires on the server (the chat log relies on it), while Players.PlayerChatted seems not to (chat never reached clients when it was relied on). Whispers and team chat come through JARPrivateChat below, but older clients still send team chat this way, and Chatted can't tell it apart, so that goes to everyone
 local function filterChatOf(player)
 	player.Chatted:connect(function(message, recipient)
 		passOnChat(recipient and "Whisper" or "All", player, message, recipient)
@@ -1272,6 +1274,29 @@ local function filterChatOf(player)
 end
 Players.PlayerAdded:connect(filterChatOf)
 for _, player in ipairs(Players:GetPlayers()) do filterChatOf(player) end
+
+-- whispers and team chat. The engine never hands a whisper to the server's Chatted, so it reached nobody, and team chat comes out of Chatted looking like any other message, so everyone saw it. The client's chat sends both here instead. RobloxReplicatedStorage keeps it out of game scripts' reach
+local privateChat = Instance.new("RemoteEvent")
+privateChat.Name = "JARPrivateChat"
+privateChat.OnServerEvent:connect(function(player, chatType, message, target)
+	if type(message) ~= "string" or message == "" or #message > 1000 then return end
+	if chatType == "Whisper" then
+		if type(target) ~= "userdata" or target == player then return end
+		local here = false
+		for _, other in ipairs(Players:GetPlayers()) do here = here or other == target end
+		if not here then return end
+	elseif chatType == "Team" then
+		if player.Neutral then return end
+		target = nil
+	else
+		return
+	end
+	-- well above what the chat's own limit lets through, so a flood doesn't fill the chat log
+	if not guardRateLimit(player, "privateChat", 20, 10) then return end
+	logChat(player, message, target)
+	passOnChat(chatType, player, message, target, true)
+end)
+privateChat.Parent = chatEventParent
 
 -- in-game admin panel: staff open it with their key (F2 by default) or by saying ";admin", and can also type commands in chat with their prefix (";" by default) or "/" (";kick name reason", "/fly me"). The panel and chat only ask; every command goes to the Site's /game/admin/command, which checks the staff member's role and each target's rank, records moderation and the audit log, and answers with the players it may be applied to. Only then does the host act, so an exploiter calling JARAdmin gets nothing the Site would not allow. The acting player always comes from the Player that invoked the remote
 -- jarStaff and jarAdminExempt are declared by Seal, and jarMuted and adminChatCommand just before the chat filter
