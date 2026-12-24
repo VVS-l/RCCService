@@ -1232,6 +1232,21 @@ local function fireChat(fire)
 	if not ok then print("[Orbiter][RCC]: sending filtered chat failed: " .. tostring(err)) end
 end
 
+-- a client whose own chat doesn't know JARFilteredChat can't show it, and game scripts can't reach RobloxReplicatedStorage to help. So a script on such a client fires JARChatCopy once to ask, and from then on gets a copy of each filtered message its player may see. Nobody else is sent one
+local chatCopy = Instance.new("RemoteEvent")
+chatCopy.Name = "JARChatCopy"
+local wantsChatCopy = {}
+chatCopy.OnServerEvent:connect(function(player) wantsChatCopy[player] = true end)
+Players.PlayerRemoving:connect(function(player) wantsChatCopy[player] = nil end)
+chatCopy.Parent = game:GetService("ReplicatedStorage")
+
+local function sendChatCopy(to, player, filtered, chatType)
+	-- the client has already shown its player's own message
+	if to ~= player and wantsChatCopy[to] then
+		fireChat(function() chatCopy:FireClient(to, player, filtered, chatType) end)
+	end
+end
+
 -- chatType is "All", "Team", or "Whisper". direct: the message came through JARPrivateChat, so clients have no raw copy of it to wait for
 local function passOnChat(chatType, player, message, target, direct)
 	if type(message) ~= "string" or message == "" then return end
@@ -1255,14 +1270,17 @@ local function passOnChat(chatType, player, message, target, direct)
 	if chatType == "Whisper" and target then
 		fireChat(function() filteredChat:FireClient(player, player, filtered, chatType, target, direct) end)
 		if target ~= player then fireChat(function() filteredChat:FireClient(target, player, filtered, chatType, target, direct) end) end
+		sendChatCopy(target, player, filtered, chatType)
 	elseif chatType == "Team" then
 		for _, other in ipairs(Players:GetPlayers()) do
 			if not other.Neutral and other.TeamColor == player.TeamColor then
 				fireChat(function() filteredChat:FireClient(other, player, filtered, chatType, nil, direct) end)
+				sendChatCopy(other, player, filtered, chatType)
 			end
 		end
 	else
 		fireChat(function() filteredChat:FireAllClients(player, filtered, "All") end)
+		for _, other in ipairs(Players:GetPlayers()) do sendChatCopy(other, player, filtered, "All") end
 	end
 end
 
