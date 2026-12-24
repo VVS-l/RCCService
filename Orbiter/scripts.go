@@ -55,6 +55,8 @@ pcall(function() Players:SetAbuseReportUrl("_ABUSE_REPORT_URL") end)
 -- the engine's own chat filter, which filters each message before it is passed on to other players, so even a modded client never receives the raw text
 pcall(function() Players:SetChatFilterUrl(url .. "/moderation/filtertext") end)
 pcall(function() ScriptInformationProvider = game:GetService("ScriptInformationProvider"); ScriptInformationProvider:SetAssetUrl(url .. "/asset/") end)
+-- a game that can have R15 characters asks the Site whether each player is R6 or R15. The engine takes the address for that from the first secure base URL it is given, and only trusts the assetgame host; everything else keeps using the one set after it
+if _R15 then pcall(function() ContentProvider:SetBaseUrl("https://assetgame.roblox.com/") end) end
 pcall(function() ContentProvider:SetBaseUrl(url .. "/") end)
 pcall(function() game:GetService("BadgeService"):SetPlaceId(_PLACE_ID) end)
 pcall(function() game:GetService("BadgeService"):SetIsBadgeLegalUrl("") end)

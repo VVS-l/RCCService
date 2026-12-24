@@ -56,7 +56,7 @@ func hostScriptFor(cfg config, serve string, id int) string {
 	}
 
 	// a single-pass replacer, so a substituted value is never rescanned for placeholders
-	replacer := strings.NewReplacer("_BASE_URL", baseURL, "_PLACE_ID", strconv.Itoa(id), "_MAP_LOCATION", strconv.Quote(mapLocation), "_SERVER_PORT", strconv.Itoa(idToPort(id)), "_PRESENCE_PING", presenceLine, "_HOSTPING_URL", hostpingURL(id), "_ABUSE_REPORT_URL", abuseReportURL(id), "_CHATLOG_URL", chatLogURL(id), "_GAMESERVER_KEY", cfg.GameserverKey, "_JOIN_VERIFY", cfg.JoinVerify, "_GUARD_URL", guardURL(id), "_FILTERING_ENABLED", filteringEnabledFor(serve))
+	replacer := strings.NewReplacer("_BASE_URL", baseURL, "_PLACE_ID", strconv.Itoa(id), "_MAP_LOCATION", strconv.Quote(mapLocation), "_SERVER_PORT", strconv.Itoa(idToPort(id)), "_PRESENCE_PING", presenceLine, "_HOSTPING_URL", hostpingURL(id), "_ABUSE_REPORT_URL", abuseReportURL(id), "_CHATLOG_URL", chatLogURL(id), "_GAMESERVER_KEY", cfg.GameserverKey, "_JOIN_VERIFY", cfg.JoinVerify, "_GUARD_URL", guardURL(id), "_FILTERING_ENABLED", filteringEnabledFor(serve), "_R15", r15For(serve))
 
 	return replacer.Replace(rccHostScript)
 }
