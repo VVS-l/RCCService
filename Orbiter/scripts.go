@@ -316,6 +316,235 @@ pcall(function()
 	end
 end)
 
+-- JAR developer products: things a game sells again and again and gives out itself. The engine's own way asks Roblox's servers, which do not answer for JAR, so the buy window (PurchasePromptScript2 in the client) asks here instead, and the Site does the selling (its /game/product routes).
+-- A purchase only starts from the engine's ClientPurchaseSuccess event, which a game's own scripts cannot send, so no game can buy something for a player who did not press Buy. It carries the token of an offer that was made to that very player, with the price they were shown.
+-- The game hears about it through JARModern, which stands in for MarketplaceService.ProcessReceipt: a BindableEvent hands it the receipt and another brings back its answer. What it has not given out yet stays with the Site and is offered again when the player joins or buys something else.
+pcall(function()
+	local key = "_GAMESERVER_KEY"
+	if key == "" then return end
+	local HttpService = game:GetService("HttpService")
+	local Marketplace = game:GetService("MarketplaceService")
+	local ServerStorage = game:GetService("ServerStorage")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local intMax = 2147483647
+
+	local function post(path, body)
+		body.key = key
+		body.place = _PLACE_ID
+		local ok, res = pcall(function()
+			return game:HttpPost(url .. "/game/product/" .. path, HttpService:JSONEncode(body), true, "application/json")
+		end)
+		if not ok then
+			print("[JAR] product " .. path .. " failed: " .. tostring(res))
+			return nil
+		end
+		local dok, data = pcall(function() return HttpService:JSONDecode(res) end)
+		return dok and type(data) == "table" and data or nil
+	end
+
+	local calls = {}
+	local function allowed(player, kind, gap)
+		local k = kind .. tostring(player.userId)
+		local now = tick()
+		if calls[k] and now - calls[k] < gap then return false end
+		calls[k] = now
+		return true
+	end
+
+	-- the engine only sells ids up to 2^31 - 1, and newer Roblox products have higher ones. JARModern sells those by a lower number and tells everyone here which id it stands for
+	local bigIds = Instance.new("Folder")
+	bigIds.Name = "JARProductIds"
+	-- the higher id each player was last asked to buy, by user id. Kept for each player, so that a modified client can only mix up its own
+	local bigAsked = {}
+	local function noteBigId(userId, id, info)
+		if id <= intMax then return end
+		if userId then bigAsked[userId] = id end
+		local name = tostring(id % (intMax + 1))
+		if not info or info.ok ~= true or bigIds:FindFirstChild(name) then return end
+		local value = Instance.new("NumberValue")
+		value.Name = name
+		value.Value = id
+		value.Parent = bigIds
+	end
+	local function fullId(player, id)
+		local big = bigAsked[player.userId]
+		if big and big % (intMax + 1) == id then return big end
+		local value = bigIds:FindFirstChild(tostring(id))
+		return value and value.Value or id
+	end
+	local function validId(id)
+		return type(id) == "number" and id >= 1 and id <= 9007199254740991 and id % 1 == 0
+	end
+
+	-- what a product is, kept for a short while, as games ask for all of theirs at once and often
+	local infos = {}
+	local infoCount = 0
+	local function infoOf(id, quiet)
+		if not validId(id) then return nil end
+		local known = infos[id]
+		if known and tick() - known.at < 30 then return known.info end
+		if not known then
+			if infoCount >= 500 then
+				infos = {}
+				infoCount = 0
+			end
+			infoCount = infoCount + 1
+		end
+		-- quiet leaves an id that has no product out of what the game's owner is told it tried to sell
+		local data = post("info", { product = id, quiet = quiet })
+		if not data then return known and known.info or nil end
+		infos[id] = { at = tick(), info = data }
+		return data
+	end
+
+	-- receipts
+	local folder = Instance.new("Folder")
+	folder.Name = "JARProducts"
+	local receiptEvent = Instance.new("BindableEvent")
+	receiptEvent.Name = "Receipt"
+	receiptEvent.Parent = folder
+	local answerEvent = Instance.new("BindableEvent")
+	answerEvent.Name = "Answer"
+	answerEvent.Parent = folder
+	local infoFunction = Instance.new("BindableFunction")
+	infoFunction.Name = "Info"
+	infoFunction.OnInvoke = function(id, userId)
+		local info = infoOf(id)
+		if validId(id) then noteBigId(userId, id, info) end
+		return info
+	end
+	infoFunction.Parent = folder
+
+	-- whether the game has a ProcessReceipt. Without one there is nobody to wait for, so a purchase is done once it is paid
+	local listening = false
+	-- receipts the game is working on, and the ones it gave out, by purchase id. A purchase in either is never handed to it again
+	local working = {}
+	local given = {}
+	-- purchases the Site still has to hear were given out
+	local unreported = {}
+	local function report(id)
+		if post("done", { id = id }) then unreported[id] = nil else unreported[id] = tick() end
+	end
+	local function handOut(player, sale)
+		if working[sale.id] or given[sale.id] then return end
+		working[sale.id] = true
+		receiptEvent:Fire({
+			PlayerId = player.userId,
+			PlaceIdWherePurchased = _PLACE_ID,
+			PurchaseId = sale.id,
+			ProductId = sale.product,
+			CurrencySpent = sale.price,
+		})
+	end
+	local function handOutWaiting(player)
+		if not listening or jarVerified[player] ~= true then return end
+		local data = post("waiting", { player = player.userId })
+		if not data or type(data.sales) ~= "table" then return end
+		for _, sale in ipairs(data.sales) do handOut(player, sale) end
+	end
+	answerEvent.Event:connect(function(id, granted)
+		if id == "ready" then
+			if listening then return end
+			listening = true
+			for _, player in ipairs(Players:GetPlayers()) do handOutWaiting(player) end
+			return
+		end
+		if type(id) ~= "string" or not working[id] then return end
+		working[id] = nil
+		if granted ~= true then return end
+		given[id] = true
+		report(id)
+	end)
+
+	-- players who joined and are still to be asked about, as their join is only verified a moment later
+	local joined = {}
+	local function watchJoin(player) joined[player] = tick() end
+	Players.PlayerAdded:connect(watchJoin)
+	for _, player in ipairs(Players:GetPlayers()) do watchJoin(player) end
+	local checkedAt = 0
+	RunService.Heartbeat:connect(function()
+		local now = tick()
+		if now - checkedAt < 2 then return end
+		checkedAt = now
+		for player, since in pairs(joined) do
+			if not player.Parent or now - since > 120 then
+				joined[player] = nil
+			elseif listening and jarVerified[player] == true then
+				joined[player] = nil
+				handOutWaiting(player)
+			end
+		end
+		for id, tried in pairs(unreported) do
+			if now - tried >= 10 then report(id) end
+		end
+	end)
+
+	-- offers: what a player was shown in the buy window, by the token their Buy sends back
+	local offers = {}
+	Players.PlayerRemoving:connect(function(player)
+		offers[player] = nil
+		joined[player] = nil
+		bigAsked[player.userId] = nil
+		for _, kind in ipairs({ "o", "i" }) do calls[kind .. tostring(player.userId)] = nil end
+	end)
+
+	Marketplace.ClientPurchaseSuccess:connect(function(token, userId)
+		for player, offer in pairs(offers) do
+			if offer.token == token and player.userId == userId and not offer.result then
+				if not jarVerifiedOk(player) then return end
+				offer.result = { ok = false, reason = "the shop is not answering" }
+				local sale = { id = token, player = userId, product = offer.product, price = offer.price }
+				local data = post("buy", { id = token, player = userId, product = offer.product, price = offer.price })
+				-- asking again with the same id never charges twice, and answers how the first one went
+				if not data then data = post("buy", { id = token, player = userId, product = offer.product, price = offer.price }) end
+				if not data then return end
+				offer.result = { ok = data.ok == true, reason = type(data.reason) == "string" and data.reason or nil }
+				if data.ok ~= true then return end
+				print(("[JAR] player %d bought product %.0f for %d"):format(userId, offer.product, offer.price))
+				if listening then
+					handOut(player, sale)
+					handOutWaiting(player)
+				else
+					given[token] = true
+					report(token)
+				end
+				return
+			end
+		end
+	end)
+
+	local remote = Instance.new("RemoteFunction")
+	remote.Name = "JARBuy"
+	remote.OnServerInvoke = function(player, action, id)
+		if not jarVerifiedOk(player) then return nil end
+		if action == "result" then
+			local offer = offers[player]
+			return offer and offer.token == id and offer.result or nil
+		end
+		if not validId(id) then return nil end
+		if action == "info" then
+			-- a game's own scripts asking about a product
+			if not infos[id] and not allowed(player, "i", 0.05) then return nil end
+			local info = infoOf(id, true)
+			noteBigId(player.userId, id, info)
+			return info
+		end
+		if action ~= "offer" or not allowed(player, "o", 0.3) then return nil end
+		local product = fullId(player, id)
+		local data = post("info", { product = product, player = player.userId })
+		if not data then return nil end
+		if data.ok ~= true or data.forSale ~= true or type(data.price) ~= "number" then return { ok = false } end
+		local token = HttpService:GenerateGUID(false)
+		offers[player] = { token = token, product = product, price = data.price }
+		return { ok = true, token = token, name = tostring(data.name), price = data.price, balance = data.balance }
+	end
+
+	bigIds.Parent = ReplicatedStorage
+	remote.Parent = ReplicatedStorage
+	folder.Parent = ServerStorage
+	print "[JAR] developer products ready"
+end)
+
 -- Seal, JAR's anti-cheat (server half). The server has the final say: it watches every character's movement, the remotes players fire, chat and tools, and moves back, kicks, or flags whoever breaks the rules. Everything it notices goes to the Orbiter in batches, which passes it on to the Site's anti-cheat log. Staff are never reset or kicked. wait() never resumes in this job, so all of it runs from Heartbeat and engine events
 -- staff levels and staff-granted movement, filled in by the in-game admin panel: jarStaff[userId] = { level = n }, jarAdminExempt[userId] = os.time() deadline (math.huge for "until removed")
 local jarStaff = {}
@@ -589,7 +818,7 @@ local sealStockGuis = {
 	Backpack = true, Dialog = true, Healthbar = true, Keyboard = true, NotificationDetails = true,
 	Notifications = true, RecenterCountdown = true, SettingsMenu = true, Topbar3D = true, UserGui = true,
 }
-local sealProtected = { JARList = true, JARAction = true, JARFilteredChat = true, JARAdmin = true }
+local sealProtected = { JARList = true, JARAction = true, JARFilteredChat = true, JARAdmin = true, JARBuy = true, JARProductIds = true }
 local sealGenuine = setmetatable({}, { __mode = "k" })
 local function protectIn(container)
 	if not container then return end
