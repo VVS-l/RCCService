@@ -30,12 +30,17 @@ func placeContentDir(hostExe string) (string, error) {
 // downloadPlace fetches a place file from the Site's /game/{id} route, which gives it out with the key, and saves it into RCC's content folder. It returns the rbxasset:// address to load it from.
 // The 2016 RCC refuses to game:Load a place from an http:// address (it fails with a curl "bad URL" error before sending anything), though it loads rbxasset:// files from its own content folder.
 func (o *orbiter) downloadPlace(id int) (string, error) {
-	dir, err := placeContentDir(o.cfg.HostExe)
+	return o.savePlace(fmt.Sprintf("/game/%d", id), o.cfg.HostExe, strconv.Itoa(id))
+}
+
+// savePlace fetches a place file from a path on the Site and saves it under a name in the content folder of an RCC
+func (o *orbiter) savePlace(path, exe, name string) (string, error) {
+	dir, err := placeContentDir(exe)
 	if err != nil {
 		return "", err
 	}
 
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/game/%d", o.cfg.SiteURL, id), nil)
+	req, err := http.NewRequest(http.MethodGet, o.cfg.SiteURL+path, nil)
 	if err != nil {
 		return "", fmt.Errorf("build place request: %w", err)
 	}
@@ -66,7 +71,7 @@ func (o *orbiter) downloadPlace(id int) (string, error) {
 		return "", fmt.Errorf("create places folder: %w", err)
 	}
 
-	name := strconv.Itoa(id) + ".rbxl"
+	name += ".rbxl"
 
 	// written to a temporary file first, so a running server never sees a half-written place
 	temp := filepath.Join(dir, name+".tmp")

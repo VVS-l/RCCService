@@ -25,7 +25,7 @@ type (
 		port int
 		exe string // resolved RCCService executable path, from findRCCExe
 
-		// dedicated workload: "render", kindHost or kindR15; instances never change kind
+		// dedicated workload: "render", kindHost, kindR15 or kindTeam; instances never change kind
 		kind string
 		mu sync.Mutex
 		jobs map[string]*job
@@ -46,6 +46,7 @@ type (
 		spawnMode string
 		hostExe string // optional RCCService.exe for host jobs; empty means use the default
 		r15Exe string // RCCService.exe for games with R15 characters
+		teamExe string // RCCService.exe for Team Create
 		client *http.Client
 		mu sync.Mutex
 		jobs map[string]*job
@@ -54,7 +55,7 @@ type (
 	}
 
 	job struct {
-		id, kind string // "render", kindHost or kindR15
+		id, kind string // "render", kindHost, kindR15 or kindTeam
 		instance *rccInstance // guarded by pool.mu
 		stopRenew chan struct{}
 		stopOnce, closeOnce sync.Once
@@ -65,6 +66,9 @@ const (
 	// the kinds of job that run a game. An RCC keeps settings such as its base URLs, and what it learnt about players, for every game it runs, and with R15 switched on it no longer dresses characters the old way. So games with R15 characters have RCCs of their own, and never share one with an R6 game
 	kindHost = "host"
 	kindR15 = "r15"
+
+	// kindTeam is a place that people edit together in JAR Studio. It needs switches that change how anyone connects, so it has RCCs of its own too
+	kindTeam = "team"
 
 	// RCCService.exe sits in the RCCService directory. It is looked for in the working directory first, then in its parent, since the Orbiter is usually run from the Orbiter directory of a checkout, with RCCService beside it
 	exePathHere = "./RCCService/RCCService.exe"
@@ -200,6 +204,7 @@ func newPool(cfg config, reserved ...int) *pool {
 		spawnMode: cfg.RCCSpawn,
 		hostExe: cfg.HostExe,
 		r15Exe: cfg.R15Exe,
+		teamExe: cfg.TeamExe,
 		client: &http.Client{
 			Timeout: rccStartTimeout,
 		},
@@ -275,7 +280,7 @@ func (p *pool) allocPort() (int, error) {
 
 // runsGames reports whether a kind of job is a gameserver, rather than a render
 func runsGames(kind string) bool {
-	return kind == kindHost || kind == kindR15
+	return kind == kindHost || kind == kindR15 || kind == kindTeam
 }
 
 // getJob returns the job with an id, or nil
@@ -693,6 +698,8 @@ func (p *pool) exeFor(kind string) (string, error) {
 		return hostRCCExe(p.hostExe)
 	case kindR15:
 		return hostRCCExe(p.r15Exe)
+	case kindTeam:
+		return hostRCCExe(p.teamExe)
 	}
 
 	return findRCCExe()
