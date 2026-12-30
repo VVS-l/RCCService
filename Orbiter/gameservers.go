@@ -59,6 +59,9 @@ const (
 	rccGracePeriod = 90 * time.Second
 )
 
+// closeWait is how long a start or a close waits for a server of the same place that is closing already
+const closeWait = 15 * time.Second
+
 const (
 	Closed Status = iota
 	Starting
@@ -156,6 +159,15 @@ func (s *gameserver) stop() {
 	})
 }
 
+// waitDone waits a while for a server that is closing, perhaps for another reason, to let go of its job and its ports
+func (s *gameserver) waitDone() {
+	select {
+	case <-s.done:
+	case <-time.After(closeWait):
+		Log(c.InYellow(fmt.Sprintf("[close] %d is still closing", s.id)))
+	}
+}
+
 // touch records that the engine has pushed something, which proves it's alive
 func (s *gameserver) touch() {
 	s.mu.Lock()
@@ -225,10 +237,11 @@ func (o *orbiter) applyStatus(s *gameserver, data []string) {
 		Log(c.InYellow(fmt.Sprintf("[hoststatus] %d player left", s.id)))
 	case "Unoccupied":
 		Log(c.InYellow(fmt.Sprintf("[hoststatus] %d server unoccupied, closing job", s.id)))
-		s.stop()
+		// the script that says this waits for the answer, and its job can't close before it has gone on
+		go s.stop()
 	case "Closed":
 		Log(c.InYellow(fmt.Sprintf("[hoststatus] %d server announced its own closure", s.id)))
-		s.stop()
+		go s.stop()
 	}
 }
 
@@ -267,6 +280,7 @@ func (o *orbiter) closeRoute(w http.ResponseWriter, r *http.Request) {
 
 	if server, _ := o.gameserverByID(id); server != nil {
 		server.stop()
+		server.waitDone()
 		Log(fmt.Sprintf("[close] %d closed", id))
 	}
 
@@ -607,6 +621,11 @@ func (o *orbiter) startRoute(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 
 		return
+	}
+
+	// the one before it can still be closing
+	if last, _ := o.gameserverByID(id); last != nil {
+		last.waitDone()
 	}
 
 	server, err := o.newServer(engine, id)

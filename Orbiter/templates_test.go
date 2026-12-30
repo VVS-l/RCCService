@@ -48,6 +48,7 @@ func TestTemplatePlaceholders(t *testing.T) {
 				"_PLACE_ID",
 				"_PRESENCE_PING",
 				"_R15",
+				"_SERVER_ID",
 				"_SERVER_PORT",
 			},
 		},

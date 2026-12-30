@@ -183,17 +183,29 @@ func TestApplyStatusClosedAndUnoccupiedStop(t *testing.T) {
 
 	for _, status := range []string{"Closed", "Unoccupied"} {
 		s := newGameserver(10, engineRCC, &udpRelay{})
+		answered := make(chan struct{})
+		// a job only closes once its script, which waits for the answer to the status, has gone on
+		s.stopFn = func() error {
+			select {
+			case <-answered:
+				return nil
+			case <-time.After(5 * time.Second):
+				t.Errorf("%s was not answered before the job was closed", status)
+				return nil
+			}
+		}
 
 		o.applyStatus(s, []string{status})
-
-		if s.status() != Closed {
-			t.Errorf("%s left the server at %d, want Closed", status, s.status())
-		}
+		close(answered)
 
 		select {
 		case <-s.done:
-		default:
-			t.Errorf("%s closed the state but did not stop the server", status)
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s did not stop the server", status)
+		}
+
+		if s.status() != Closed {
+			t.Errorf("%s left the server at %d, want Closed", status, s.status())
 		}
 	}
 }

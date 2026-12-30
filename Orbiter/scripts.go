@@ -66,6 +66,8 @@ do
 	if badgeKey ~= "" and badgeKey:match("^[%w%-_%.~]+$") then
 		local BadgeService = game:GetService("BadgeService")
 		local q = "?key=" .. badgeKey
+		-- a play test's badges are only shown, never given
+		if _SERVER_ID ~= _PLACE_ID then q = q .. "&server=_SERVER_ID" end
 		pcall(function() BadgeService:SetAwardBadgeUrl(url .. "/game/badge/award" .. q .. "&UserID=%d&BadgeID=%d&PlaceID=%d") end)
 		pcall(function() BadgeService:SetHasBadgeUrl(url .. "/game/badge/has" .. q .. "&UserID=%d&BadgeID=%d&place=" .. _PLACE_ID) end)
 		pcall(function() BadgeService:SetIsBadgeDisabledUrl(url .. "/game/badge/disabled" .. q .. "&BadgeID=%d&PlaceID=%d") end)
@@ -150,7 +152,7 @@ local function jarVerify(player)
 	local appearance = ""
 	pcall(function() appearance = player.CharacterAppearance end)
 	local ok, data = pcall(function()
-		local body = VerifyHttp:JSONEncode({ key = jarVerifyKey, player = player.userId, name = player.Name, place = _PLACE_ID, appearance = appearance })
+		local body = VerifyHttp:JSONEncode({ key = jarVerifyKey, player = player.userId, name = player.Name, place = _SERVER_ID, appearance = appearance })
 		return VerifyHttp:JSONDecode(game:HttpPost(url .. "/game/verify", body, true, "application/json"))
 	end)
 	jarVerifying[player] = nil
@@ -192,7 +194,7 @@ Players.PlayerRemoving:connect(function(player)
 	-- tell the Site the player left, so their profile stops saying In Game straight away rather than when their client's last check-in goes stale. Only players the Site verified at join are reported, so a modified client cannot clear someone else's presence. Done here, before the verification is forgotten. A player whose account is still here through a newer join has not left
 	if jarVerified[player] == true and not elsewhere then
 		local ok, res = pcall(function()
-			return game:HttpPost(url .. "/game/left", VerifyHttp:JSONEncode({ key = jarVerifyKey, place = _PLACE_ID, player = player.userId }), true, "application/json")
+			return game:HttpPost(url .. "/game/left", VerifyHttp:JSONEncode({ key = jarVerifyKey, place = _SERVER_ID, player = player.userId }), true, "application/json")
 		end)
 		if not ok then print("[JAR] leave report failed: " .. tostring(res)) end
 	end
@@ -212,7 +214,7 @@ RunService.Heartbeat:connect(function()
 	end
 	if #ids == 0 then return end
 	local ok, res = pcall(function()
-		return game:HttpPost(url .. "/game/playtime", VerifyHttp:JSONEncode({ key = jarVerifyKey, place = _PLACE_ID, players = ids }), true, "application/json")
+		return game:HttpPost(url .. "/game/playtime", VerifyHttp:JSONEncode({ key = jarVerifyKey, place = _SERVER_ID, players = ids }), true, "application/json")
 	end)
 	if not ok then print("[JAR] playtime report failed: " .. tostring(res)) end
 end)
@@ -370,7 +372,7 @@ pcall(function()
 
 	local function post(path, body)
 		body.key = key
-		body.place = _PLACE_ID
+		body.place = _SERVER_ID
 		local ok, res = pcall(function()
 			return game:HttpPost(url .. "/game/product/" .. path, HttpService:JSONEncode(body), true, "application/json")
 		end)

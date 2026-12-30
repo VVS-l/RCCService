@@ -32,6 +32,11 @@ func hostpingURL(id int) string {
 
 // hostScriptFor fills the host script's placeholders from the config and a serve loadscript
 func hostScriptFor(cfg config, serve string, id int) string {
+	place := id
+	if tested, ok := testPlaceOf(id); ok {
+		place = tested
+	}
+
 	baseURL := cfg.Domain
 
 	if m := reBaseURL.FindStringSubmatch(serve); m != nil {
@@ -39,7 +44,7 @@ func hostScriptFor(cfg config, serve string, id int) string {
 	}
 
 	// RCC's own hosting script loads places via the asset route, not the rbxclient /game/{id} route that Studio-based hosting uses
-	mapLocation := fmt.Sprintf("http://%s/asset/?id=%d", baseURL, id)
+	mapLocation := fmt.Sprintf("http://%s/asset/?id=%d", baseURL, place)
 
 	switch {
 	case cfg.MapOverride && cfg.MapLocation == "none": // "none" skips map loading (tests)
@@ -56,7 +61,7 @@ func hostScriptFor(cfg config, serve string, id int) string {
 	}
 
 	// a single-pass replacer, so a substituted value is never rescanned for placeholders
-	replacer := strings.NewReplacer("_BASE_URL", baseURL, "_PLACE_ID", strconv.Itoa(id), "_MAP_LOCATION", strconv.Quote(mapLocation), "_SERVER_PORT", strconv.Itoa(idToPort(id)), "_PRESENCE_PING", presenceLine, "_HOSTPING_URL", hostpingURL(id), "_ABUSE_REPORT_URL", abuseReportURL(id), "_CHATLOG_URL", chatLogURL(id), "_GAMESERVER_KEY", cfg.GameserverKey, "_JOIN_VERIFY", cfg.JoinVerify, "_GUARD_URL", guardURL(id), "_FILTERING_ENABLED", filteringEnabledFor(serve), "_R15", strconv.FormatBool(r15For(cfg, serve)))
+	replacer := strings.NewReplacer("_BASE_URL", baseURL, "_PLACE_ID", strconv.Itoa(place), "_SERVER_ID", strconv.Itoa(id), "_MAP_LOCATION", strconv.Quote(mapLocation), "_SERVER_PORT", strconv.Itoa(idToPort(id)), "_PRESENCE_PING", presenceLine, "_HOSTPING_URL", hostpingURL(id), "_ABUSE_REPORT_URL", abuseReportURL(id), "_CHATLOG_URL", chatLogURL(id), "_GAMESERVER_KEY", cfg.GameserverKey, "_JOIN_VERIFY", cfg.JoinVerify, "_GUARD_URL", guardURL(id), "_FILTERING_ENABLED", filteringEnabledFor(serve), "_R15", strconv.FormatBool(r15For(cfg, serve)))
 
 	return replacer.Replace(rccHostScript)
 }
@@ -97,7 +102,18 @@ func (o *orbiter) fetchServeScript(id int) ([]byte, error) {
 
 // composeHostScript builds the inline, RCC-safe host script for a place, and tells which kind of job runs it. Most of its parameters come from the Site's serve loadscript, which already has the right domain, map and authentication
 func (o *orbiter) composeHostScript(id int) (script, kind string, err error) {
-	serve, err := o.fetchServeScript(id)
+	if place, ok := teamPlaceOf(id); ok {
+		script, err = o.composeTeamScript(id, place)
+
+		return script, kindTeam, err
+	}
+
+	place, testing := testPlaceOf(id)
+	if !testing {
+		place = id
+	}
+
+	serve, err := o.fetchServeScript(place)
 	if err != nil {
 		return "", "", err
 	}
@@ -116,7 +132,16 @@ func (o *orbiter) composeHostScript(id int) (script, kind string, err error) {
 	}
 
 	// load the place from a local copy rather than over http, unless RCC_MAP_LOCATION already overrides the map
-	if !cfg.MapOverride {
+	switch {
+	case testing:
+		// never the published game instead, which would look as if the test ignores what was changed
+		cfg.MapLocation, err = o.savePlace(fmt.Sprintf("/studio/playtest/%d/file", place), cfg.HostExe, strconv.Itoa(id))
+		if err != nil {
+			return "", "", err
+		}
+
+		cfg.MapOverride = true
+	case !cfg.MapOverride:
 		local, err := o.downloadPlace(id)
 		if err != nil {
 			Log(c.InYellow(fmt.Sprintf("[compose] %d - could not copy the place locally, loading it over http instead: %s", id, err.Error())))
